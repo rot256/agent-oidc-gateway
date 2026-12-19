@@ -5,12 +5,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 // A pair policy refuses comes back as permission_denied telling the agent to

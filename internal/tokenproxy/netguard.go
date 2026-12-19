@@ -7,7 +7,7 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
 )
 
 // IPResolver resolves a hostname to IP addresses. Defaults to net.DefaultResolver.

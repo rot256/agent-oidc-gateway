@@ -17,14 +17,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/examplegateway"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/gwclient"
+	cffake "github.com/zksecurity/baxter/internal/testfixture/cloudflare"
+	"github.com/zksecurity/baxter/internal/testfixture/examplegateway"
 	"golang.org/x/crypto/ssh"
 )
 

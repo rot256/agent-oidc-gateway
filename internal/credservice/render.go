@@ -6,6 +6,7 @@ package credservice
 // /log never acts as a pending-request discovery channel (§5.2, §10b).
 var UILogFields = map[string][]string{
 	"agent_named":        {"actor", "agent_id"},
+	"agent_deleted":      {"actor", "agent_id"},
 	"agent_name_removed": {"actor", "agent_id"},
 	"client_revoked":     {"actor", "client"},
 	"client_blocked":     {"actor", "client"},
@@ -13,7 +14,7 @@ var UILogFields = map[string][]string{
 
 	"all_revoke_denied":    {"actor"},
 	"all_revoked":          {"actor", "sessions_revoked"},
-	"auto_decision":        {"session", "intent", "permission", "target", "decider", "decided_by", "decision", "reason", "model", "confidence", "fallback"},
+	"auto_decision":        {"session", "intent", "permission", "target", "decided_by", "decision", "stage", "reason", "model", "confidence", "injection_probability", "fallback"},
 	"bearer_deleted":       {"principal_id", "bearer_id"},
 	"bearer_issue_denied":  {"principal_id", "reason"},
 	"bearer_issued":        {"principal_id", "grant", "bearer_id", "expires_at"},
@@ -32,7 +33,7 @@ var UILogFields = map[string][]string{
 	"gateway_logs_read":              {"principal_id", "grant"},
 	"gateway_unlocked":               {},
 	"grant_approved":                 {"session", "grant", "lifetime", "refresh", "max_lifetime", "deadline", "capability"},
-	"grant_auto_approved":            {"session", "grant", "lifetime", "refresh", "max_lifetime", "deadline", "capability", "intent", "decider", "model", "confidence"},
+	"grant_auto_approved":            {"session", "grant", "lifetime", "refresh", "max_lifetime", "deadline", "capability", "intent", "model", "confidence"},
 	"grant_expired":                  {"session", "grant"},
 	"grant_released":                 {"principal_id", "grant"},
 	"grant_revoke_denied":            {"session", "grant", "actor"},

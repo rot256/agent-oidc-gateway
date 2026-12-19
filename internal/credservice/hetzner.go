@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
 )
 
 // hetznerGrantScope preserves the intersection with scoped write permissions

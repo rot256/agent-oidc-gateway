@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/bearer"
-	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/bearer"
+	"github.com/zksecurity/baxter/internal/localproxy"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 // ToolRelay owns one invocation's loopback endpoint. The zero value needs no
@@ -33,7 +33,7 @@ type toolRoute struct {
 	local, remote secret.String
 }
 
-func (p *ToolRelay) Active() bool { return p.endpoint != nil }
+func (p *ToolRelay) Active() bool { return p != nil && p.endpoint != nil }
 
 func (p *ToolRelay) ChildFiles() []*os.File {
 	if !p.Active() {

@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
 )
 
 // PermSignCommit is the permission for signing commits with the configured

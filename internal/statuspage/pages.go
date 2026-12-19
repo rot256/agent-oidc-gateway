@@ -14,16 +14,16 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/requestid"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/auditlog/logpolicy"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/requestid"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -206,7 +206,6 @@ type grantAction struct {
 	ApproverName   string
 	AutoApproved   bool
 	AutoIntentID   string
-	AutoDecider    string
 	AutoModel      string
 	AutoConfidence string
 	LastUsedAt     string
@@ -680,7 +679,6 @@ func sameGrantApprover(a, b *grantAction) bool {
 	}
 	return a.AutoApproved == b.AutoApproved &&
 		a.AutoIntentID == b.AutoIntentID &&
-		a.AutoDecider == b.AutoDecider &&
 		a.AutoModel == b.AutoModel &&
 		a.AutoConfidence == b.AutoConfidence &&
 		a.Approver == b.Approver &&
@@ -1142,7 +1140,8 @@ type activeIntentView struct {
 }
 
 type activeAgent struct {
-	Label agentLabel
+	Children []*activeAgent
+	Label    agentLabel
 	credservice.SessionView
 	Summary string
 
@@ -1176,14 +1175,12 @@ func countText(n int, singular, plural string) string {
 }
 
 func agentRiskMarkers(inputs []permissionInput) []string {
-	var hasDefaultBranch, hasDangerous, hasUnsafe, hasUnknown bool
+	var hasDangerous, hasUnsafe, hasUnknown bool
 	for _, in := range inputs {
 		if in.Row.Unavailable || in.Row.Unverified {
 			hasUnknown = true
 		}
-		if in.Row.DefaultBranch.IsDefault() {
-			hasDefaultBranch = true
-		} else if in.Row.Dangerous {
+		if in.Row.Dangerous && !in.Row.DefaultBranch.IsDefault() {
 			hasDangerous = true
 		}
 		if in.Row.Raw {
@@ -1191,9 +1188,6 @@ func agentRiskMarkers(inputs []permissionInput) []string {
 		}
 	}
 	var markers []string
-	if hasDefaultBranch {
-		markers = append(markers, "Default Branch")
-	}
 	if hasDangerous {
 		markers = append(markers, "Dangerous")
 	}
@@ -1206,29 +1200,8 @@ func agentRiskMarkers(inputs []permissionInput) []string {
 	return markers
 }
 
-func agentSummary(identity credservice.SessionView, entries []permissionEntry, capabilityGroups []capabilityGroupView) string {
-	var parts []string
-	if len(identity.Grants) > 0 {
-		parts = append(parts, countText(len(identity.Grants), "grant", "grants"))
-		repos := make(map[string]struct{})
-		for _, entry := range entries {
-			if entry.Repo != nil {
-				repos[entry.Repo.Name] = struct{}{}
-			}
-		}
-		for _, group := range capabilityGroups {
-			for _, entry := range group.List.Entries {
-				if entry.Repo != nil {
-					repos[entry.Repo.Name] = struct{}{}
-				}
-			}
-		}
-		if len(repos) > 0 {
-			parts = append(parts, countText(len(repos), "repository", "repositories"))
-		}
-	} else {
-		parts = append(parts, "No active grants")
-	}
+func agentSummary(identity credservice.SessionView) string {
+	parts := []string{countText(len(identity.Grants), "grant", "grants")}
 	if len(identity.Intents) > 0 {
 		parts = append(parts, countText(len(identity.Intents), "intent", "intents"))
 	}
@@ -1311,7 +1284,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 		}
 	}
 	colliding := collidingRepoNames(allPairs)
-	for agentIdx, identity := range snap.Sessions {
+	for agentIdx, identity := range slices.Concat(snap.Sessions, snap.IdleParents) {
 		label := h.label(identity.Identity.Name, page, data.CanRevokeAll)
 		display := label.Name
 		if display == "" {
@@ -1341,7 +1314,6 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				ApproverName:   sess.displayNameFor(grant.ApprovedBy),
 				AutoApproved:   grant.AutoApproved,
 				AutoIntentID:   grant.AutoIntentID,
-				AutoDecider:    grant.AutoDecider,
 				AutoModel:      grant.AutoModel,
 				AutoConfidence: autoConf,
 			}
@@ -1443,7 +1415,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			}
 			capabilityGroups = append(capabilityGroups, group)
 		}
-		summary := agentSummary(identity, entries, capabilityGroups)
+		summary := agentSummary(identity)
 		activeIntents := make([]activeIntentView, 0, len(identity.Intents))
 		for intentIdx, it := range identity.Intents {
 			term := grantTerm{
@@ -1498,6 +1470,10 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 type logViewData struct {
 	pageData
 	Logs []logEntryView
+}
+
+func (v logViewData) Batches() [][]logEntryView {
+	return slices.Collect(slices.Chunk(v.Logs, 25))
 }
 
 type logEntryView struct {

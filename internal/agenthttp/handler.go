@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/github"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/github"
+	"github.com/zksecurity/baxter/internal/hcloudproxy"
+	"github.com/zksecurity/baxter/internal/tokenproxy"
 )
 
 type Handler struct {

@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
+	"github.com/zksecurity/baxter/internal/testfixture/wsguard"
 )
 
 func TestMain(m *testing.M) {

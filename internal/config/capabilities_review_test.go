@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/grants"
 )
 
 func TestCapabilitiesReviewDistinctTemplatesValidation(t *testing.T) {

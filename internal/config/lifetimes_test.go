@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/grants"
 )
 
 func TestTokenizeEncryptionKey(t *testing.T) {
@@ -363,10 +363,10 @@ func TestIntentLifetime(t *testing.T) {
 			"other-client": {"github:contents:read other/*"},
 		},
 		Access: map[string]*AccessEntry{
-			"auto-broad":   {Principals: []string{"user:alice"}, Auto: true, Decider: "d"},
-			"auto-tight":   {Principals: []string{"user:alice"}, Auto: true, Decider: "d", Clients: []string{"c1"}, Lifetimes: LifetimeBounds{Idle: new(Lifetime(2 * h)), Max: new(Lifetime(6 * h))}},
+			"auto-broad":   {Principals: []string{"user:alice"}, Auto: true},
+			"auto-tight":   {Principals: []string{"user:alice"}, Auto: true, Clients: []string{"c1"}, Lifetimes: LifetimeBounds{Idle: new(Lifetime(2 * h)), Max: new(Lifetime(6 * h))}},
 			"human-tight":  {Principals: []string{"user:alice"}, Lifetimes: LifetimeBounds{Max: new(Lifetime(15 * time.Minute))}},
-			"other-client": {Principals: []string{"user:alice"}, Auto: true, Decider: "d", Clients: []string{"c2"}, Lifetimes: LifetimeBounds{Max: new(Lifetime(time.Hour))}},
+			"other-client": {Principals: []string{"user:alice"}, Auto: true, Clients: []string{"c2"}, Lifetimes: LifetimeBounds{Max: new(Lifetime(time.Hour))}},
 		},
 	}
 

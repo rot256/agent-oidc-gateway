@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/agentpki"
 )
 
 func stripSampleClients(base string) string {
@@ -201,8 +201,8 @@ func TestAgentIdentityConfigValidation(t *testing.T) {
 	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "ns_0123456789abcdef0123456789abcdef", "bad-ns", 1))); err == nil {
 		t.Fatal("ParseStrict accepted malformed namespace-id")
 	}
-	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "cert-lifetime: 168h", "cert-lifetime: 24h", 1))); err == nil {
-		t.Fatal("ParseStrict accepted cert-lifetime < 2d")
+	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "cert-lifetime: 168h", "cert-lifetime: 59m", 1))); err == nil {
+		t.Fatal("ParseStrict accepted cert-lifetime < 1h")
 	}
 	if _, err := ParseStrict([]byte(base + strings.Replace(validBlock, "cert-lifetime: 168h", "cert-lifetime: 9000h", 1))); err == nil {
 		t.Fatal("ParseStrict accepted cert-lifetime > 365d")

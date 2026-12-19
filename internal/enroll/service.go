@@ -19,17 +19,19 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/namestore"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 const (
 	enrollRateWindow = time.Minute
-	renewThrottleTTL = time.Hour
+	// Match the client's 15-minute cadence, allowing for whole-second
+	// rounding of the signed issuance time.
+	renewThrottleTTL = 15*time.Minute - time.Second
 	maxTrackedRenew  = 65536
 )
 
@@ -138,7 +140,7 @@ var closedAuthority = &publishedAuthority{
 // lock-free via a single atomic pointer.
 type Service struct {
 	lastIssue    time.Time
-	renewalGate  func(agentpki.SealedPrincipal, *x509.Certificate, func() (time.Time, *APIError)) (*APIError, func())
+	renewalGate  func(Peer, func() (time.Time, *APIError)) (*APIError, func())
 	onLock       func() func()
 	auditEnqueue func(level slog.Level, msg string, args ...any)
 	auditDrain   func()
@@ -172,7 +174,7 @@ type Service struct {
 // checks freshness and publishes the renewal. The gate runs under the enrollment
 // lock and must invoke commit synchronously, before observing the replacement.
 // Any returned callback runs immediately after the enrollment lock is released.
-func WithRenewalGate(gate func(agentpki.SealedPrincipal, *x509.Certificate, func() (time.Time, *APIError)) (*APIError, func())) Option {
+func WithRenewalGate(gate func(Peer, func() (time.Time, *APIError)) (*APIError, func())) Option {
 	return func(s *Service) { s.renewalGate = gate }
 }
 
@@ -713,7 +715,7 @@ func (p Peer) AuthorityFenced() bool {
 }
 
 // CurrentEnrollment checks the durable identity binding again at authority
-// commit. Renewal preserves this binding for all the enrollment's leaves.
+// commit. A retired key can no longer authorize new work.
 func (p Peer) CurrentEnrollment() bool {
 	if !p.AuthorityAvailable() {
 		return false
@@ -793,7 +795,7 @@ func (s *Service) authenticateTLSLocked(state *tls.ConnectionState, now time.Tim
 			Message: "client identity authority is not active",
 		}
 	}
-	return s.verifyEnrollmentLocked(state.PeerCertificates[0], now)
+	return s.verifyEnrollmentLocked(state.PeerCertificates[0], now, true)
 }
 
 // RestorePeer revalidates the public certificate in a sealed approval record.
@@ -808,14 +810,51 @@ func (s *Service) RestorePeer(der []byte) (Peer, bool) {
 	if s.state.locked || s.state.ca == nil || s.isClosing() {
 		return Peer{}, false
 	}
-	p, apiErr := s.verifyEnrollmentLocked(leaf, s.now().UTC())
+	p, apiErr := s.verifyEnrollmentLocked(leaf, s.now().UTC(), false)
 	if apiErr != nil {
 		return Peer{}, false
 	}
 	return Peer{principal: p, store: s.store, published: &s.published}, true
 }
 
-func (s *Service) verifyEnrollmentLocked(leaf *x509.Certificate, now time.Time) (agentpki.SealedPrincipal, *APIError) {
+// CheckLeaf is read-only. The TLS verifier can run before proof of key possession.
+func (s *Service) CheckLeaf(leaf *x509.Certificate) error {
+	s.mu.Lock()
+	defer s.unlock()
+	// A cold locked server has only the public CA. It can return its locked
+	// status, but admission still requires a current enrollment after unlock.
+	if s.state.locked && (s.store == nil || s.store.IsFenced()) {
+		return nil
+	}
+	if s.store != nil {
+		claims, ok := s.store.LookupEnrollment(leaf.Subject.CommonName)
+		key := agentpki.SPKIDigest(leaf.RawSubjectPublicKeyInfo)
+		if ok && (claims.LeafSPKIDigest == key || claims.PendingSPKI == key) {
+			return nil
+		}
+	}
+	return errors.New("unrecognized client key")
+}
+
+func (s *Service) publishRotationLocked(p agentpki.SealedPrincipal, commit func() (time.Time, *APIError)) *APIError {
+	var result *APIError
+	if s.renewalGate == nil {
+		_, result = commit()
+	} else {
+		var after func()
+		result, after = s.renewalGate(Peer{principal: p, store: s.store, published: &s.published}, commit)
+		if after != nil {
+			s.postUnlock = append(s.postUnlock, after)
+		}
+	}
+	// The lock observer takes the authority lock held by the gate.
+	if s.store != nil && s.store.IsFenced() {
+		s.lockLocked()
+	}
+	return result
+}
+
+func (s *Service) verifyEnrollmentLocked(leaf *x509.Certificate, now time.Time, authenticated bool) (agentpki.SealedPrincipal, *APIError) {
 
 	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
 		return agentpki.SealedPrincipal{}, &APIError{
@@ -855,6 +894,10 @@ func (s *Service) verifyEnrollmentLocked(leaf *x509.Certificate, now time.Time) 
 		}
 	}
 
+	activate := authenticated && claims.PendingSPKI != "" && claims.PendingSPKI == agentpki.SPKIDigest(leaf.RawSubjectPublicKeyInfo)
+	if activate {
+		claims.LeafSPKIDigest = claims.PendingSPKI
+	}
 	principal, err := agentpki.VerifyLeafIdentity(leaf, s.state.ca.Cert, claims, now)
 	if err != nil {
 		if !agentpki.EqualSPKIDigest(s.state.ca.SPKIDigest, claims.IssuerSPKIDigest) {
@@ -896,6 +939,24 @@ func (s *Service) verifyEnrollmentLocked(leaf *x509.Certificate, now time.Time) 
 			Message: "enrollment has exceeded maximum age",
 		}
 	}
+	if activate {
+		apiErr := s.publishRotationLocked(principal, func() (time.Time, *APIError) {
+			at := s.now().UTC()
+			if s.isClosing() {
+				return at, &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "Baxter is shutting down"}
+			}
+			if !at.Before(leaf.NotAfter) || at.Before(leaf.NotBefore) || !at.Before(enrollmentExpiresAt) {
+				return at, &APIError{Status: http.StatusUnauthorized, Code: errcode.CertificateExpired, Message: "replacement certificate expired"}
+			}
+			if err := s.store.RotateKey(principal, ""); err != nil {
+				return at, &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreUnavailable, Message: "could not activate replacement key"}
+			}
+			return at, nil
+		})
+		if apiErr != nil {
+			return agentpki.SealedPrincipal{}, apiErr
+		}
+	}
 	return principal, nil
 }
 
@@ -933,7 +994,7 @@ func (s *Service) allowEnrollRateLocked(client string, limit int, now time.Time,
 	return true, 0
 }
 
-// checkRenewThrottleLocked verifies the per-principal hourly cooldown and hard
+// checkRenewThrottleLocked verifies the per-principal cooldown and hard
 // table bound without recording a timestamp; ServeRenew records the timestamp
 // only after signing and final validity checks succeed.
 func (s *Service) checkRenewThrottleLocked(principalID string, now time.Time) (bool, int) {

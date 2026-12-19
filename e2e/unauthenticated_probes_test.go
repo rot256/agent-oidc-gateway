@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/zksecurity/baxter/internal/enroll"
 )
 
 var probeCSRFPattern = regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)

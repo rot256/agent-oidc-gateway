@@ -11,20 +11,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/decider"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/decider"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 // TestAutoOnlyPairsAreRequestableAndInventoried verifies that access mappings
-// with `approvers: auto` alone are treated as requestable by advice and
+// with `approvers: decider` alone are treated as requestable by advice and
 // capabilities inventory (rule 119), including boxes, signing, raw budgets,
 // and the no-live-intent hint wording.
 func TestAutoOnlyPairsAreRequestableAndInventoried(t *testing.T) {
-	cfg := intentTestConfig(t, "https://jev.invalid/v1/systemone", "https://openai.invalid/v1/chat/completions")
+	cfg := intentTestConfig(t, "https://luna.invalid/v1/decisions")
 	minConf := 0.85
 	rawCap := int32(3)
 	cfg.Secrets = map[string]secretpolicy.SecretConfig{
@@ -34,13 +34,12 @@ func TestAutoOnlyPairsAreRequestableAndInventoried(t *testing.T) {
 		},
 	}
 	cfg.CredentialGroups["auto-box"] = []string{"ssh:box1:agent"}
-	cfg.Access["auto-box"] = &config.AccessEntry{Auto: true, Decider: "jev-main", AutoMinConfidence: &minConf}
+	cfg.Access["auto-box"] = &config.AccessEntry{Auto: true, AutoMinConfidence: &minConf}
 	cfg.CredentialGroups["auto-sign-tag"] = []string{"sign:tag"}
-	cfg.Access["auto-sign-tag"] = &config.AccessEntry{Auto: true, Decider: "jev-main", AutoMinConfidence: &minConf}
+	cfg.Access["auto-sign-tag"] = &config.AccessEntry{Auto: true, AutoMinConfidence: &minConf}
 	cfg.CredentialGroups["auto-raw"] = []string{"token:raw auto-raw-secret"}
 	cfg.Access["auto-raw"] = &config.AccessEntry{
 		Auto:              true,
-		Decider:           "jev-main",
 		AutoMinConfidence: &minConf,
 		MaxRedemptions:    &rawCap,
 	}
@@ -109,20 +108,20 @@ func TestAutoOnlyPairsAreRequestableAndInventoried(t *testing.T) {
 }
 
 // TestAutoOnlyGrantableMatchesDiscoveryAndAdvice verifies end-to-end that with
-// an approved intent, an approvers: auto-only box and sign:tag are visible in
+// an approved intent, an approvers: decider-only box and sign:tag are visible in
 // capabilities, advised as requestable (without RequiresIntent), and granted
 // immediately by RequestAccess.
 func TestAutoOnlyGrantableMatchesDiscoveryAndAdvice(t *testing.T) {
-	jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-		return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
+	decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+		return http.StatusOK, openAIApproveAtJSON("gpt-6-luna-2026-12-14", 0.95)
 	})
-	client := combinedTLSClient(jevSrv)
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
+	client := combinedTLSClient(decSrv)
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
 	minConf := 0.85
 	cfg.CredentialGroups["auto-box"] = []string{"ssh:box1:agent"}
-	cfg.Access["auto-box"] = &config.AccessEntry{Auto: true, Decider: "jev-main", AutoMinConfidence: &minConf}
+	cfg.Access["auto-box"] = &config.AccessEntry{Auto: true, AutoMinConfidence: &minConf}
 	cfg.CredentialGroups["auto-sign-tag"] = []string{"sign:tag"}
-	cfg.Access["auto-sign-tag"] = &config.AccessEntry{Auto: true, Decider: "jev-main", AutoMinConfidence: &minConf}
+	cfg.Access["auto-sign-tag"] = &config.AccessEntry{Auto: true, AutoMinConfidence: &minConf}
 	mgr, _, id := newIntentTestManager(t, cfg, client, nil)
 
 	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Debug box1 and tag release", Lifetime: "2h"})
@@ -153,8 +152,8 @@ func TestAutoOnlyGrantableMatchesDiscoveryAndAdvice(t *testing.T) {
 		}
 	}
 
-	before := jevState.callCount()
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: []PairInput{{Permission: "ssh:box1:agent", Target: "box1"}, {Permission: "sign:tag"}}, public: true}); err == nil || jevState.callCount() != before {
+	before := decState.callCount()
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: []PairInput{{Permission: "ssh:box1:agent", Target: "box1"}, {Permission: "sign:tag"}}, public: true}); err == nil || decState.callCount() != before {
 		t.Fatal("explicit auto-only request should fail without a decision")
 	}
 	if boxHidden || signTagRefused || implicitAdvice.Refused || implicitAdvice.RequiresIntent {
@@ -170,14 +169,14 @@ func TestAutoOnlyGrantableMatchesDiscoveryAndAdvice(t *testing.T) {
 func TestOwnerRevokeAutoGrantInvalidatesIntentCache(t *testing.T) {
 	var approve atomic.Bool
 	approve.Store(true)
-	jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+	decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 		if approve.Load() {
-			return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
+			return http.StatusOK, openAIApproveAtJSON("gpt-6-luna-2026-12-14", 0.95)
 		}
-		return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"systemone-v1-2026-12-14"}`
+		return http.StatusOK, openAIDenyAtJSON("gpt-6-luna-2026-12-14", 0.9)
 	})
-	cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
-	mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nil)
+	cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
+	mgr, _, id := newIntentTestManager(t, cfg, decSrv.Client(), nil)
 
 	created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app"})
 	if err != nil {
@@ -186,8 +185,8 @@ func TestOwnerRevokeAutoGrantInvalidatesIntentCache(t *testing.T) {
 	approveIntentForTest(t, mgr, created.RequestID, "alice")
 
 	res1, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
-	if err != nil || res1 == nil || jevState.callCount() != 1 {
-		t.Fatalf("initial auto-approve: res=%+v err=%v calls=%d", res1, err, jevState.callCount())
+	if err != nil || res1 == nil || decState.callCount() != 1 {
+		t.Fatalf("initial auto-approve: res=%+v err=%v calls=%d", res1, err, decState.callCount())
 	}
 
 	core, err := mgr.getCore()
@@ -223,8 +222,8 @@ func TestOwnerRevokeAutoGrantInvalidatesIntentCache(t *testing.T) {
 	if err == nil || res2 != nil {
 		t.Fatal("denial granted")
 	}
-	if jevState.callCount() != 2 {
-		t.Fatalf("decider callCount = %d, want 2 (must not hit cache after owner revoke)", jevState.callCount())
+	if decState.callCount() != 2 {
+		t.Fatalf("decider callCount = %d, want 2 (must not hit cache after owner revoke)", decState.callCount())
 	}
 
 }
@@ -292,7 +291,7 @@ func TestIntentCacheAndDenyCacheBoundedAndPruned(t *testing.T) {
 
 // TestDeciderCacheTTLIntentAndDuration verifies rule 142:
 //   - denial-cache: intent (default) caches denials for the intent's lifetime on
-//     both explicit and implicit paths, applying auto-fallback and auditing with
+//     both explicit and implicit paths, applying decider-fallback and auditing with
 //     decided_by="cache" without calling the decider again.
 //   - denial-cache: <duration> expires after the configured duration.
 //   - approval-cache: <duration> expires after the configured duration.
@@ -303,14 +302,14 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		curNow = baseNow
 		nowFn := func() time.Time { return curNow }
 
-		jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+		decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
 			if strings.Contains(string(body), "recent_decisions") {
 				t.Errorf("decider payload unexpectedly contained recent_decisions: %s", string(body))
 			}
-			return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"systemone-v1-2026-12-14"}`
+			return http.StatusOK, openAIDenyAtJSON("gpt-6-luna-2026-12-14", 0.9)
 		})
-		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
-		mgr, abuf, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
+		cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
+		mgr, abuf, id := newIntentTestManager(t, cfg, decSrv.Client(), nowFn)
 
 		created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app", Lifetime: "4h"})
 		if err != nil {
@@ -323,8 +322,8 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		if err == nil || res1 != nil {
 			t.Fatal("denial granted")
 		}
-		if jevState.callCount() != 1 {
-			t.Fatalf("callCount = %d, want 1", jevState.callCount())
+		if decState.callCount() != 1 {
+			t.Fatalf("callCount = %d, want 1", decState.callCount())
 		}
 
 		// Advance clock 1 hour (still inside 4h intent lifetime) -> cached denial hits!
@@ -333,8 +332,8 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		if err == nil || res2 != nil {
 			t.Fatal("cached denial granted")
 		}
-		if jevState.callCount() != 1 {
-			t.Fatalf("expected 0 extra decider calls under denial-cache=intent, got %d", jevState.callCount())
+		if decState.callCount() != 1 {
+			t.Fatalf("expected 0 extra decider calls under denial-cache=intent, got %d", decState.callCount())
 		}
 
 		// Implicit Authorize path also hits the cached denial with 0 decider calls.
@@ -342,8 +341,8 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		if _, err := mgr.Authorize(t.Context(), id, pair); err == nil {
 			t.Fatal("implicit Authorize unexpectedly succeeded on cached denial")
 		}
-		if jevState.callCount() != 1 {
-			t.Fatalf("implicit Authorize made extra decider call: %d, want 1", jevState.callCount())
+		if decState.callCount() != 1 {
+			t.Fatalf("implicit Authorize made extra decider call: %d, want 1", decState.callCount())
 		}
 
 		auditText := abuf.String()
@@ -356,15 +355,13 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		curNow := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 		nowFn := func() time.Time { return curNow }
 
-		jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-			return http.StatusOK, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"systemone-v1-2026-12-14"}`
+		decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+			return http.StatusOK, openAIDenyAtJSON("gpt-6-luna-2026-12-14", 0.9)
 		})
-		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
-		d := cfg.Deciders["jev-main"]
-		d.DenialCache = &config.DeciderCacheTTL{Duration: 30 * time.Second}
-		cfg.Deciders["jev-main"] = d
+		cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
+		cfg.Decider.DenialCache = &config.DeciderCacheTTL{Duration: 30 * time.Second}
 		cfg.Access["auto-read"].AutoFallback = config.AutoFallbackRefuse
-		mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
+		mgr, _, id := newIntentTestManager(t, cfg, decSrv.Client(), nowFn)
 
 		created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app", Lifetime: "4h"})
 		if err != nil {
@@ -375,24 +372,24 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		if _, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app"); err == nil {
 			t.Fatal("expected refuse fallback error on denied add")
 		}
-		if jevState.callCount() != 1 {
-			t.Fatalf("callCount = %d, want 1", jevState.callCount())
+		if decState.callCount() != 1 {
+			t.Fatalf("callCount = %d, want 1", decState.callCount())
 		}
 		// At +20s: still cached -> 0 new calls, still refused.
 		curNow = curNow.Add(20 * time.Second)
 		if _, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app"); err == nil {
 			t.Fatal("expected refuse fallback error on cached denial")
 		}
-		if jevState.callCount() != 1 {
-			t.Fatalf("at +20s callCount = %d, want 1", jevState.callCount())
+		if decState.callCount() != 1 {
+			t.Fatalf("at +20s callCount = %d, want 1", decState.callCount())
 		}
 		// At +31s: denial cache expired -> decider called again.
 		curNow = curNow.Add(11 * time.Second)
 		if _, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app"); err == nil {
 			t.Fatal("expected refuse fallback error after denial cache expiry")
 		}
-		if jevState.callCount() != 2 {
-			t.Fatalf("at +31s callCount = %d, want 2", jevState.callCount())
+		if decState.callCount() != 2 {
+			t.Fatalf("at +31s callCount = %d, want 2", decState.callCount())
 		}
 	})
 
@@ -400,14 +397,12 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		curNow := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 		nowFn := func() time.Time { return curNow }
 
-		jevSrv, jevState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
-			return http.StatusOK, jevApproveJSON(0.95, "systemone-v1-2026-12-14")
+		decSrv, decState := newFakeDeciderServer(t, func(r *http.Request, body []byte) (int, string) {
+			return http.StatusOK, openAIApproveAtJSON("gpt-6-luna-2026-12-14", 0.95)
 		})
-		cfg := intentTestConfig(t, jevSrv.URL+"/v1/systemone", "https://openai.invalid/v1/chat/completions")
-		d := cfg.Deciders["jev-main"]
-		d.ApprovalCache = &config.DeciderCacheTTL{Duration: 10 * time.Minute}
-		cfg.Deciders["jev-main"] = d
-		mgr, _, id := newIntentTestManager(t, cfg, jevSrv.Client(), nowFn)
+		cfg := intentTestConfig(t, decSrv.URL+"/v1/decisions")
+		cfg.Decider.ApprovalCache = &config.DeciderCacheTTL{Duration: 10 * time.Minute}
+		mgr, _, id := newIntentTestManager(t, cfg, decSrv.Client(), nowFn)
 
 		created, err := mgr.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app", Lifetime: "4h"})
 		if err != nil {
@@ -416,8 +411,8 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 		approveIntentForTest(t, mgr, created.RequestID, "alice")
 
 		res1, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
-		if err != nil || res1 == nil || jevState.callCount() != 1 {
-			t.Fatalf("first approve = (%+v, %v) calls=%d", res1, err, jevState.callCount())
+		if err != nil || res1 == nil || decState.callCount() != 1 {
+			t.Fatalf("first approve = (%+v, %v) calls=%d", res1, err, decState.callCount())
 		}
 		core, err := mgr.getCore()
 		if err != nil {
@@ -429,8 +424,8 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 			t.Fatal(err)
 		}
 		res2, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
-		if err != nil || res2 == nil || jevState.callCount() != 1 {
-			t.Fatalf("at +5m expected cache hit: res=%+v err=%v calls=%d", res2, err, jevState.callCount())
+		if err != nil || res2 == nil || decState.callCount() != 1 {
+			t.Fatalf("at +5m expected cache hit: res=%+v err=%v calls=%d", res2, err, decState.callCount())
 		}
 		// Release at +11m -> approval-cache expired -> fresh decider call!
 		curNow = curNow.Add(6 * time.Minute)
@@ -438,8 +433,8 @@ func TestDeciderCacheTTLIntentAndDuration(t *testing.T) {
 			t.Fatal(err)
 		}
 		res3, err := authorizeTool(t, mgr, id, "github:contents:read", "acme/app")
-		if err != nil || res3 == nil || jevState.callCount() != 2 {
-			t.Fatalf("at +11m expected cache expiry and fresh decider call: res=%+v err=%v calls=%d", res3, err, jevState.callCount())
+		if err != nil || res3 == nil || decState.callCount() != 2 {
+			t.Fatalf("at +11m expected cache expiry and fresh decider call: res=%+v err=%v calls=%d", res3, err, decState.callCount())
 		}
 	})
 }

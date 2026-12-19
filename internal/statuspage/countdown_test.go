@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/grants"
 )
 
 func TestCountdownScriptUpToDate(t *testing.T) {
@@ -162,7 +162,7 @@ func TestApprovePageCountdownAttributeAndPendingOnly(t *testing.T) {
 		t.Run(string(state), func(t *testing.T) {
 			svc.view.State = state
 			page := request(http.MethodGet, "/approve/deadbeef", nil)
-			expectPage(t, page, http.StatusOK, nil, []string{"data-remaining-seconds", "data-refresh-url", "data-close-tab", "You can close this tab.", "<script", "countdown.js"})
+			expectPage(t, page, http.StatusOK, nil, []string{"data-remaining-seconds", "data-refresh-url", "data-close-tab", "countdown.js"})
 		})
 	}
 }
@@ -212,8 +212,8 @@ func TestApproveAndDeclineRenderCloseTabConfirmation(t *testing.T) {
 
 			// Revisiting the decided request via GET must not attempt to close the tab.
 			revisit := request(http.MethodGet, "/approve/deadbeef", nil)
-			expectPage(t, revisit, http.StatusOK, []string{tc.wantHeading},
-				[]string{"data-close-tab", "You can close this tab.", "<script", "countdown.js"})
+			expectPage(t, revisit, http.StatusOK, []string{tc.wantHeading, tc.wantConfirm},
+				[]string{"data-close-tab", "countdown.js"})
 		})
 	}
 }

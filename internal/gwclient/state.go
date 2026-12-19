@@ -22,20 +22,21 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/strictjson"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 	"golang.org/x/sys/unix"
 )
 
 const (
-	formatFilename  = "format"
-	formatMarker    = "bx-state-v1\n"
-	lockFilename    = "lock"
-	currentFilename = "current"
-	gensDirName     = "gens"
-	keyFilename     = "key.pem"
-	recordFilename  = "record.json"
+	formatFilename       = "format"
+	formatMarker         = "bx-state-v1\n"
+	lockFilename         = "lock"
+	currentFilename      = "current"
+	gensDirName          = "gens"
+	keyFilename          = "key.pem"
+	alternateKeyFilename = "key-next.pem"
+	recordFilename       = "record.json"
 
 	recordSchemaVersion = 1
 	maxMetadataBytes    = 128 << 10
@@ -1066,6 +1067,9 @@ func cleanupStaleRecordTempsLocked(genFD int) {
 // GenerationRecord is the single atomic JSON file storing one generation's
 // certificate, issuer certificate, identity metadata, origin, and creation path.
 type GenerationRecord struct {
+	// The enrollment key is public and binds the stable principal ID.
+	OriginalSPKI   []byte `json:"original_spki,omitempty"`
+	AlternateKey   bool   `json:"alternate_key,omitempty"`
 	Version        int    `json:"version"`
 	Generation     string `json:"generation"`
 	Origin         string `json:"origin"`
@@ -1264,15 +1268,6 @@ func (w *Workspace) loadGenerationFilesLocked(genID string) (*LoadedGeneration, 
 	}
 	defer syscall.Close(genFD)
 
-	keyPEM, err := readPrivateFileAt(genFD, keyFilename, maxKeyFileBytes)
-	if err != nil {
-		return nil, fmt.Errorf("read generation key: %w", err)
-	}
-	privKey, err := parseMLDSA65PrivateKeyPEM(keyPEM)
-	if err != nil {
-		return nil, &UnreadableEnrollmentError{Err: fmt.Errorf("parse generation key: %w", err)}
-	}
-
 	recBytes, err := readPrivateFileAt(genFD, recordFilename, maxMetadataBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read generation record: %w", err)
@@ -1280,6 +1275,15 @@ func (w *Workspace) loadGenerationFilesLocked(genID string) (*LoadedGeneration, 
 	rec, err := decodeGenerationRecord(recBytes)
 	if err != nil {
 		return nil, &UnreadableEnrollmentError{Err: err}
+	}
+
+	keyPEM, err := readPrivateFileAt(genFD, generationKeyFile(rec.AlternateKey), maxKeyFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read generation key: %w", err)
+	}
+	privKey, err := parseMLDSA65PrivateKeyPEM(keyPEM)
+	if err != nil {
+		return nil, &UnreadableEnrollmentError{Err: fmt.Errorf("parse generation key: %w", err)}
 	}
 
 	gen, err := validateLoadedGeneration(w.Path, genID, privKey, rec)
@@ -1382,10 +1386,14 @@ func validateLoadedGeneration(wsPath, genID string, privKey *mldsa.PrivateKey, r
 		return nil, errors.New("generation record validity timestamps do not match leaf certificate")
 	}
 
+	initialKey := rec.OriginalSPKI
+	if len(initialKey) == 0 {
+		initialKey = leafCert.RawSubjectPublicKeyInfo
+	}
 	expectedID := agentpki.ComputePrincipalID(
 		nonce,
 		agentpki.SPKISHA256(issuerCert.RawSubjectPublicKeyInfo),
-		leafCert.RawSubjectPublicKeyInfo,
+		initialKey,
 		rec.Name,
 		rec.Client,
 		enrolledAt.UTC().UnixNano(),
@@ -1859,10 +1867,16 @@ func (w *Workspace) pruneGenerationsLocked() error {
 	return pruneErr
 }
 
-// updateGenerationRecordLocked atomically replaces record.json for genID ONLY
-// if genID is still the active current generation. Caller must hold
-// LockExclusive.
-func (w *Workspace) updateGenerationRecordLocked(genID string, privKey *mldsa.PrivateKey, rec GenerationRecord) (*LoadedGeneration, error) {
+func generationKeyFile(alternate bool) string {
+	if alternate {
+		return alternateKeyFilename
+	}
+	return keyFilename
+}
+
+// Write the inactive slot first. The atomic record rename selects a complete
+// key and certificate pair even after a crash between the two writes.
+func (w *Workspace) publishGenerationLocked(genID string, privKey *mldsa.PrivateKey, rec GenerationRecord, keyPEM []byte) (*LoadedGeneration, error) {
 	curID, err := w.CurrentGenerationID()
 	if err != nil {
 		return nil, err
@@ -1890,8 +1904,16 @@ func (w *Workspace) updateGenerationRecordLocked(genID string, privKey *mldsa.Pr
 		return nil, fmt.Errorf("marshal generation record: %w", err)
 	}
 	recJSON = append(recJSON, '\n')
+	if keyPEM != nil {
+		if err := writeFileAtomicAt(genFD, generationKeyFile(rec.AlternateKey), keyPEM); err != nil {
+			return nil, fmt.Errorf("stage replacement key: %w", err)
+		}
+	}
 	if err := writeFileAtomicAt(genFD, recordFilename, recJSON); err != nil {
 		return nil, fmt.Errorf("update generation record: %w", err)
+	}
+	if keyPEM != nil {
+		_ = unlinkatFunc(genFD, generationKeyFile(!rec.AlternateKey), 0)
 	}
 	cleanupStaleRecordTempsLocked(genFD)
 	return loaded, nil

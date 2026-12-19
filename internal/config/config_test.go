@@ -27,13 +27,13 @@ import (
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"github.com/rot256/age-plugin-sym/sym"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
 )
 
 type testAgeKey struct {

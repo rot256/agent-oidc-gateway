@@ -9,9 +9,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
 )
 
 // dupFD returns a raw descriptor Baxter takes ownership of, as it does

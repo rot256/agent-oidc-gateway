@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/localproxy"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 // EnvCloudflareGrant selects the Cloudflare grant `gw cf` uses, written like

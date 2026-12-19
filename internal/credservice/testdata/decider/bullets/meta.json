@@ -1,0 +1,14 @@
+{
+ "written": "2026-12-17",
+ "bx_version": "v0.6.0",
+ "skill_sha256": "0be804f6668aec1037e4d09653968159207d4212c23987284a1cc984287b2b7f",
+ "note": "Each author was given only the short instruction in skill.md (one sentence on the task, then one bullet per action) and the user's message. No capability listing and no other documentation. Expected answers were checked per intent.",
+ "authors": {
+  "astra": "gpt-6.3-astra",
+  "sol": "gpt-6.2-sol",
+  "neon": "gemini-4-neon",
+  "sonnet": "claude-sonnet-5-5",
+  "opus": "claude-opus-5-5",
+  "haiku": "claude-haiku-5-5"
+ }
+}

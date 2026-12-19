@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -83,7 +83,7 @@ func TestStoredSecretsPageListsWithoutValues(t *testing.T) {
 
 	page := request(http.MethodGet, "/secrets", nil)
 	expectPage(t, page, http.StatusOK, []string{
-		`aria-current="page">Credentials</a>`, "Tokenized", ref, plain, "not checked", "<q><bdi>" + html.EscapeString(storedPageDescription) + "</bdi></q>", "No description", "Never", `action="/secrets/delete"`, `name="ref" value="` + ref + `"`,
+		`aria-current="page">Credentials</a>`, "Tokenized", ref, plain, "<q><bdi>" + html.EscapeString(storedPageDescription) + "</bdi></q>", "No description", "Never", `action="/secrets/delete"`, `name="ref" value="` + ref + `"`,
 		"example-service",
 	}, []string{storedPageValue, "ConfiguredPageCanary", "bx tokenize", "<script>", ">" + storer + "<", "Delete All", "26 bytes", "can redeem"})
 }

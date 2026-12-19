@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	secretpkg "github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/config"
+	secretpkg "github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	stsfake "github.com/zksecurity/baxter/internal/testfixture/sts"
 )
 
 // Standing AWS access through the real gw and Baxter: an approval-free AWS

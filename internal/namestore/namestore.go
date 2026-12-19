@@ -38,8 +38,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentname"
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/agentname"
+	"github.com/zksecurity/baxter/internal/agentpki"
 )
 
 const (
@@ -108,11 +108,14 @@ type ClientRecord struct {
 	Removed           bool  `json:"removed"`
 }
 
-// EnrollmentRecord holds the immutable durable identity claims for an
+// EnrollmentRecord holds the identity and current key binding for an
 // allocated name (replacing any custom private X.509 certificate extension).
 // Expiry, cutoff, and removal policy are evaluated at request time against the
 // active runtime configuration.
 type EnrollmentRecord struct {
+	Parent             string `json:"parent,omitempty"`
+	PrincipalID        string `json:"principal_id,omitempty"`
+	PendingSPKI        string `json:"pending_spki,omitempty"`
 	DisplayName        string `json:"display_name,omitempty"`
 	Client             string `json:"client"`
 	EnrolledAtUnixNano int64  `json:"enrolled_at_unix_nano"`
@@ -174,6 +177,7 @@ type VerificationReport struct {
 // ReserveParams specifies the identity metadata committed atomically with a
 // name and timestamp reservation before signing.
 type ReserveParams struct {
+	Parent         string // Authenticated parent enrollment name, empty for a client enrollment.
 	Client         string
 	LeafSPKI       string
 	IssuerSPKI     string
@@ -606,6 +610,16 @@ func parseAndValidateSnapshot(raw []byte, maxGlobalSlugs, maxSnapshotBytes int) 
 		if snap.Clients[enr.Client].Blocked {
 			return nil, "", ErrClientRemoved
 		}
+		if enr.Parent != "" {
+			// A compacted parent still has an allocated, non-reusable name.
+			slug, seq, err := agentpki.ValidateName(enr.Parent)
+			if err != nil || seq >= snap.Slugs[slug] {
+				return nil, "", ErrUnknownRecord
+			}
+			if parent, ok := snap.Enrollments[enr.Parent]; ok && (parent.Client != enr.Client || parent.IssuerSPKI != enr.IssuerSPKI || parent.EnrolledAtUnixNano >= enr.EnrolledAtUnixNano) {
+				return nil, "", ErrUnknownRecord
+			}
+		}
 		if !validLabel(enr.DisplayName) {
 			return nil, "", ErrInvalidLabel
 		}
@@ -626,6 +640,19 @@ func parseAndValidateSnapshot(raw []byte, maxGlobalSlugs, maxSnapshotBytes int) 
 		}
 		if _, err := agentpki.ParseNonceHex(enr.NonceHex); err != nil {
 			return nil, "", fmt.Errorf("namestore: enrollment %q invalid nonce: %w", name, err)
+		}
+		if enr.PrincipalID != "" {
+			if _, err := agentpki.ValidateSPKIDigest(enr.PrincipalID); err != nil {
+				return nil, "", err
+			}
+		}
+		if enr.PendingSPKI != "" {
+			if _, err := agentpki.ValidateSPKIDigest(enr.PendingSPKI); err != nil {
+				return nil, "", err
+			}
+			if enr.PrincipalID == "" || enr.PendingSPKI == enr.LeafSPKI {
+				return nil, "", errors.New("invalid pending key")
+			}
 		}
 		if _, err := agentpki.ValidateSPKIDigest(enr.LeafSPKI); err != nil {
 			return nil, "", fmt.Errorf("namestore: enrollment %q invalid leaf_spki: %w", name, err)
@@ -1071,6 +1098,8 @@ func (s *Store) LookupEnrollment(name string) (agentpki.IdentityClaims, bool) {
 		EnrolledAtUnixNano: enr.EnrolledAtUnixNano,
 		Nonce:              nonce,
 		LeafSPKIDigest:     enr.LeafSPKI,
+		PrincipalID:        enr.PrincipalID,
+		PendingSPKI:        enr.PendingSPKI,
 		IssuerSPKIDigest:   enr.IssuerSPKI,
 	}, true
 }
@@ -1147,6 +1176,15 @@ func enrollmentEntryBytes(name string, rec EnrollmentRecord) int {
 	if rec.DisplayName != "" {
 		raw, _ := json.Marshal(rec.DisplayName)
 		extra = len(raw) + len("      \"display_name\": ,\n")
+	}
+	if rec.Parent != "" {
+		extra += len(rec.Parent) + len("      \"parent\": \"\",\n")
+	}
+	if rec.PrincipalID != "" {
+		extra += len(rec.PrincipalID) + len("      \"principal_id\": \"\",\n")
+	}
+	if rec.PendingSPKI != "" {
+		extra += len(rec.PendingSPKI) + len("      \"pending_spki\": \"\",\n")
 	}
 	return extra + 140 + len(name) + len(rec.Client) + digits + len(rec.NonceHex) + len(rec.LeafSPKI) + len(rec.IssuerSPKI)
 }
@@ -1327,7 +1365,15 @@ func (s *Store) Reserve(params ReserveParams, nowFn func() time.Time) (Reservati
 	rec.HasWatermark = true
 	rec.WatermarkUnixNano = nowNs
 	nextSnap.Clients[params.Client] = rec
+	if params.Parent != "" {
+		parent, ok := nextSnap.Enrollments[params.Parent]
+		if !ok || parent.Client != params.Client || parent.IssuerSPKI != params.IssuerSPKI ||
+			(params.MaxIdentityAge > 0 && !now.Before(time.Unix(0, parent.EnrolledAtUnixNano).Add(params.MaxIdentityAge))) {
+			return Reservation{}, ErrUnknownRecord
+		}
+	}
 	nextSnap.Enrollments[name] = EnrollmentRecord{
+		Parent:             params.Parent,
 		Client:             params.Client,
 		EnrolledAtUnixNano: nowNs,
 		NonceHex:           hex.EncodeToString(params.Nonce[:]),
@@ -1524,4 +1570,40 @@ func (s *Store) CommitConfigState(clients map[string]ClientCutoffSpec) error {
 		}
 	}
 	return nil
+}
+
+// RotateKey stages one replacement under the current key. Only the authenticated
+// use of that replacement commits it and retires the previous key.
+func (s *Store) RotateKey(p agentpki.SealedPrincipal, pending string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	if s.fenced.Load() {
+		return ErrFenced
+	}
+	rec, ok := s.snap.Enrollments[p.Name()]
+	if !ok || rec.Client != p.Client() || rec.EnrolledAtUnixNano != p.EnrolledAtUnixNano() || rec.IssuerSPKI != p.IssuerSPKIDigest() || (rec.PrincipalID != "" && rec.PrincipalID != p.ID()) {
+		return errors.New("enrollment changed during rotation")
+	}
+	if pending != "" {
+		if _, err := agentpki.ValidateSPKIDigest(pending); err != nil {
+			return err
+		}
+		if rec.LeafSPKI != p.LeafSPKIDigest() || rec.LeafSPKI == pending {
+			return errors.New("invalid rotation source or target")
+		}
+		rec.PrincipalID = p.ID()
+		rec.PendingSPKI = pending
+	} else {
+		if rec.PendingSPKI == "" || rec.PendingSPKI != p.LeafSPKIDigest() {
+			return errors.New("replacement key is no longer pending")
+		}
+		rec.LeafSPKI, rec.PendingSPKI = rec.PendingSPKI, ""
+	}
+	next := s.snap.clone()
+	next.Enrollments[p.Name()] = rec
+	next.Revision++
+	return s.persistNextLocked(next, s.maxEnrollBytes())
 }

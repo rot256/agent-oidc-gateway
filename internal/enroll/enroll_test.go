@@ -30,15 +30,15 @@ import (
 
 	"github.com/quic-go/quic-go/http3"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/enrollproto"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/gwcompat"
+	"github.com/zksecurity/baxter/internal/namestore"
+	"github.com/zksecurity/baxter/internal/testfixture/quictest"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 type testClock struct {
@@ -507,6 +507,19 @@ func TestEnrollAndCheckRateLimit(t *testing.T) {
 	}
 }
 
+func replacement(t *testing.T) (*mldsa.PrivateKey, enrollproto.RenewRequest) {
+	t.Helper()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := agentpki.CreateCSR(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, enrollproto.RenewRequest{CSR: string(csr)}
+}
+
 func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T) {
 	base := time.Date(2026, 6, 1, 12, 0, 0, 500_000_000, time.UTC)
 	h := newEnrollHarness(t, base)
@@ -543,15 +556,20 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	mtlsCli := h.httpClient(&cc)
 	defer mtlsCli.CloseIdleConnections()
 
-	// 1. Renewal does not mutate namestore, preserves PrincipalID, and leaves
-	//    the older unexpired certificate for the same key usable until expiry.
+	// A staged renewal leaves the original key usable until activation.
 	revBeforeRenew := h.svc.store.Inspect().Revision
 	h.clk.Advance(25 * time.Hour)
 	type renewResult struct {
 		status int
 		body   []byte
 	}
-	r1, b1 := h.postJSON(mtlsCli, RouteRenew, "", nil)
+	for _, csr := range []string{"", string(csrPEM)} {
+		if r, _ := h.postJSON(mtlsCli, RouteRenew, "", enrollproto.RenewRequest{CSR: csr}); r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("missing or reused key returned %d", r.StatusCode)
+		}
+	}
+	newKey, nextReq := replacement(t)
+	r1, b1 := h.postJSON(mtlsCli, RouteRenew, "", nextReq)
 	if r1.StatusCode != http.StatusOK {
 		t.Fatalf("first renewal = %d %s, want 200", r1.StatusCode, string(b1))
 	}
@@ -560,8 +578,8 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	if !renewed1.Renewed || renewed1.PrincipalID != enrolled.PrincipalID || renewed1.Name != enrolled.Name {
 		t.Fatalf("unexpected renewed1: %+v", renewed1)
 	}
-	if rev := h.svc.store.Inspect().Revision; rev != revBeforeRenew {
-		t.Fatalf("renewal mutated namestore revision (%d -> %d)", revBeforeRenew, rev)
+	if rev := h.svc.store.Inspect().Revision; rev != revBeforeRenew+1 {
+		t.Fatalf("expected one durable stage (%d -> %d)", revBeforeRenew, rev)
 	}
 
 	// Older unexpired cert for the same key and CN remains valid on /test/whoami
@@ -576,23 +594,30 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 		}
 	}
 
-	// Immediate second renewal (1m later, still within 1h throttle) MUST be blocked with 429!
+	// Immediate second renewal (1m later, still within renewal throttle) MUST be blocked with 429!
 	h.clk.Advance(time.Minute)
-	ccGen2 := makeTLSCertFromPEM(t, renewed1.Certificate, priv)
+	ccGen2 := makeTLSCertFromPEM(t, renewed1.Certificate, newKey)
 	cliGen2 := h.httpClient(&ccGen2)
 	defer cliGen2.CloseIdleConnections()
-	rThrottle, bThrottle := h.postJSON(cliGen2, RouteRenew, "", nil)
+	_, third := replacement(t)
+	rThrottle, bThrottle := h.postJSON(cliGen2, RouteRenew, "", third)
 	if rThrottle.StatusCode != http.StatusTooManyRequests || rThrottle.Header.Get("Retry-After") == "" {
 		t.Fatalf("rapid renewal = %d Retry-After=%q %s, want 429", rThrottle.StatusCode, rThrottle.Header.Get("Retry-After"), string(bThrottle))
 	}
 
+	if h.svc.CheckLeaf(cc.Leaf) == nil || h.svc.CheckLeaf(ccGen2.Leaf) != nil {
+		t.Fatal("handshake allowlist did not switch")
+	}
+	if r, _ := h.postJSON(mtlsCli, RouteRenew, "", third); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("retired key renewal returned %d", r.StatusCode)
+	}
 	// 2. Signed renewal crossing original leaf expiry AFTER signing MUST fail with 401 and NO cert!
 	gen2NotAfter, _ := time.Parse(time.RFC3339Nano, renewed1.NotAfter)
 	h.clk.Set(gen2NotAfter.Add(-10 * time.Second))
 	expEntered, expRelease := h.pauseLocked(&h.svc.afterSignHook)
 	expCh := make(chan renewResult, 1)
 	go func() {
-		r, b := h.postJSON(cliGen2, RouteRenew, "", nil)
+		r, b := h.postJSON(cliGen2, RouteRenew, "", third)
 		expCh <- renewResult{r.StatusCode, b}
 	}()
 	<-expEntered
@@ -604,7 +629,7 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 		t.Fatalf("renewal crossing original leaf expiry post-sign = %d %s, want 401 without cert", expRes.status, string(expRes.body))
 	}
 
-	// 3. True last-day (day 29 + 6h) end-of-enrollment no-op AFTER consuming the hourly throttle!
+	// 3. True last-day (day 29 + 6h) end-of-enrollment no-op AFTER consuming the renewal throttle!
 	h.clk.Set(base.Add(time.Minute))
 	privLast, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csrLast, _ := agentpki.CreateCSR(privLast)
@@ -625,7 +650,8 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	} {
 		h.clk.Set(enrLastBase.Add(offset))
 		c := h.httpClient(&curCC)
-		r, b := h.postJSON(c, RouteRenew, "", nil)
+		key, req := replacement(t)
+		r, b := h.postJSON(c, RouteRenew, "", req)
 		c.CloseIdleConnections()
 		if r.StatusCode != http.StatusOK {
 			t.Fatalf("offset %v renew = %d %s", offset, r.StatusCode, string(b))
@@ -635,7 +661,7 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 		if !rr.Renewed {
 			t.Fatalf("offset %v renew unexpectedly no-op: %+v", offset, rr)
 		}
-		curCC = makeTLSCertFromPEM(t, rr.Certificate, privLast)
+		curCC = makeTLSCertFromPEM(t, rr.Certificate, key)
 	}
 	h.clk.Advance(time.Minute)
 	cliLastDay := h.httpClient(&curCC)
@@ -1530,7 +1556,8 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	h.clk.Set(base.Add(25 * time.Hour))
 	cliA1 := h.httpClient(&ccA1)
 	defer cliA1.CloseIdleConnections()
-	rRen, bRen := h.postJSON(cliA1, RouteRenew, "", nil)
+	keyA2, reqA2 := replacement(t)
+	rRen, bRen := h.postJSON(cliA1, RouteRenew, "", reqA2)
 	if rRen.StatusCode != http.StatusOK {
 		t.Fatalf("renew alpha after raising max_identity_age = %d %s", rRen.StatusCode, string(bRen))
 	}
@@ -1539,7 +1566,7 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	if !renA.Renewed {
 		t.Fatalf("expected renewed leaf, got %+v", renA)
 	}
-	ccA2 := makeTLSCertFromPEM(t, renA.Certificate, privA)
+	ccA2 := makeTLSCertFromPEM(t, renA.Certificate, keyA2)
 	cliA2 := h.httpClient(&ccA2)
 	defer cliA2.CloseIdleConnections()
 
@@ -1721,7 +1748,7 @@ func TestRenewalPublicationWaitRejectsExpiredPresentedLeaf(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(unlock) })
 	defer unblock()
 	h.svc.mu.Lock()
-	h.svc.renewalGate = func(_ agentpki.SealedPrincipal, _ *x509.Certificate, commit func() (time.Time, *APIError)) (*APIError, func()) {
+	h.svc.renewalGate = func(_ Peer, commit func() (time.Time, *APIError)) (*APIError, func()) {
 		close(entered)
 		<-unlock
 		_, err := commit()
@@ -1730,7 +1757,9 @@ func TestRenewalPublicationWaitRejectsExpiredPresentedLeaf(t *testing.T) {
 	h.svc.mu.Unlock()
 
 	h.clk.Set(pair.Leaf.NotAfter.Add(-time.Second))
-	req := httptest.NewRequest(http.MethodPost, h.origin.Canonical+RouteRenew, nil)
+	_, rotation := replacement(t)
+	body, _ := json.Marshal(rotation)
+	req := httptest.NewRequest(http.MethodPost, h.origin.Canonical+RouteRenew, bytes.NewReader(body))
 	req.TLS = &tls.ConnectionState{
 		PeerCertificates: []*x509.Certificate{pair.Leaf},
 		VerifiedChains:   [][]*x509.Certificate{{pair.Leaf, h.ca.Cert}},

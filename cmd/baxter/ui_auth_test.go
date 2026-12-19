@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/zksecurity/baxter/internal/idp"
 )
 
 type e2eUIAuth struct {

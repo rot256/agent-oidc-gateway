@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 // gh 2.107.0 reads job and step names through its sanitizing API

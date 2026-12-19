@@ -3,7 +3,7 @@ package sshpolicy
 import (
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
 )
 
 func TestWidePair(t *testing.T) {

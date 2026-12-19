@@ -15,19 +15,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/idp"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/idp"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/testfixture/statusform"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 func testReviewIdentity() credservice.IdentityView {
@@ -270,7 +270,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 	log := auditlog.New(io.Discard, 10)
 	request := renderTestUI(t, svc, log)
 	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK,
-		[]string{"<h1>Active Agents</h1>", "No agents currently have active access or pending requests."},
+		[]string{"<h1>Active Agents</h1>", "No clients configured."},
 		[]string{"Config reload", "/revoke/all", "pending-only"})
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
 		[]string{`<h1 class="sr-only">Audit Log</h1>`, "No events recorded yet."}, []string{"class=\"card log\""})
@@ -280,7 +280,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		{ID: "ssh-only", Identity: credservice.IdentityView{Name: "ssh-only"}, ActiveStreams: 2},
 	}
 	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK,
-		[]string{"pending-only", "1 pending request", "ssh-only", "2 active streams", "End Access for pending-only"},
+		[]string{"pending-only", "1 pending request", "ssh-only", "2 active streams", "Delete pending-only"},
 		[]string{"/revoke/grant"})
 
 	svc.snapshot.Reload.Error = "<configuration error>"
@@ -302,7 +302,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		`<details class="agent">`,
 		identity.Name, identity.Fingerprint, identity.Client,
 		"<dt>Current Access Ends</dt><dd>2026-12-07 09:12 UTC</dd>",
-		"/revoke/client",
+		"/clients/block",
 		"Approved by <code><bdi>alice</bdi></code>", "Auto-Approved", "Last used 2026-12-06 10:12 UTC", "AWS:Assume",
 		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "Allowed IPs <code>192.0.2.0/24</code>",
 		"Configured IP Ceiling <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified). Credentials are restricted to this address.",
@@ -310,19 +310,20 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		`name="grant_id" value="manual"`, `name="grant_id" value="automatic"`,
 		"1h Idle", "Expires 2026-12-06 11:12 UTC",
 	}, []string{"short-hash", "<configuration error>", "Grant 1", "policy:none", "T09:12:", "Key Type", "Key type", identity.KeyType, `<details class="agent" open`})
-	if !strings.Contains(page.Body.String(), "Stored secrets and enrollment certificates stay") ||
-		!strings.Contains(page.Body.String(), `action="/revoke/identity"`) {
+	if !strings.Contains(page.Body.String(), "role=\"switch\"") ||
+		!strings.Contains(page.Body.String(), `action="/agents/delete"`) {
 		t.Fatalf("grant expiry or revocation controls are wrong\n%s", page.Body)
 	}
 	log.Info("ui_logout", "sub", "<reviewer>", "reason", "private-reason")
 	log.Info("identity_authority_started", "session", "safe-authority")
 	log.Info("github_tool_call", "target", "private-repository")
+	log.Info("auto_decision", "decision", "approve", "permission", "aws:assume")
 	log.Info("config_reloaded")
 	log.Info("session_revoked")
 	log.Warn("config_reload_failed", "reason", "could not read configuration")
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
-		[]string{"Config Reloaded", `Agent Access Revoked</strong>`, `class="warning-text"><span class="event-icon"`, "Config Reload Failed",
-			"UI Logout", "<dt>User</dt><dd><code><bdi>&lt;reviewer&gt;</bdi></code>", "Identity Authority Started", "GitHub Tool Call", "<dt>Authority</dt>"},
+		[]string{"Config Reloaded", `Agent Access Revoked</strong>`, `class="warning-text"><svg class="event-icon"`, "Config Reload Failed",
+			"UI Logout", "<dt>User</dt><dd><code><bdi>&lt;reviewer&gt;</bdi></code>", "Identity Authority Started", "GitHub Tool Call", `data-icon="github"`, `data-icon="aws"`, "<dt>Authority</dt>"},
 		[]string{"private-reason", "private-repository", `class="">`, "<dt>Sub</dt>", "<dt>Session</dt>"})
 }
 
@@ -508,7 +509,7 @@ func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
 		`<span class="tip-body" role="tooltip" id="unsafe-tip-0-0">When the agent redeems this grant`,
 		`Redemption Limit <strong class="warning-text">Unlimited</strong>`,
 	}, []string{"never-render-raw-value", "0 stored secret", "Key Type", identity.KeyType})
-	expectPage(t, request(http.MethodGet, "/secrets", nil), http.StatusOK, []string{"<caption>Configured Secrets</caption>", "Raw delivery", "Raw delivery and proxy", "Last Used"}, []string{"never-render-raw-value", "https://api.example.net", "https://forward.example.net"})
+	expectPage(t, request(http.MethodGet, "/secrets", nil), http.StatusOK, []string{"<caption>Configured Secrets</caption>", ">Direct to agent<", ">Direct to agent or via proxy<", "Last Used"}, []string{"never-render-raw-value", "https://api.example.net", "https://forward.example.net"})
 }
 
 func TestStoredSecretsCountRendered(t *testing.T) {
@@ -1574,11 +1575,11 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 	}
 	want := []string{
 		// Summary lines omit approver and lifetime metadata.
-		`<span>9 grants · 1 repository</span>`,
+		`<span>9 grants</span>`,
 
-		`<span>5 grants · 2 repositories</span>`,
+		`<span>5 grants</span>`,
 
-		`<span>No active grants · 1 pending request</span>`,
+		`<span>0 grants · 1 pending request</span>`,
 
 		// Repo grouping & right badges & icons
 		`data-icon="github"`, `data-icon="sign"`, `data-icon="aws"`, `data-icon="secret-raw"`,
@@ -1599,8 +1600,8 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 		`<summary>Details</summary>`, `<dt>SPKI Fingerprint</dt>`, `<dt>Enrolled</dt>`, `<dt>Last Seen</dt><dd>2026-12-09 08:55 UTC</dd>`,
 		`<dt>Certificate Expires</dt>`, `<dt>Enrollment Expires</dt>`,
 		// Agent-level End Access forms
-		`name="principal_id" value="pid-1"`, `name="principal_id" value="pid-2"`, `name="principal_id" value="pid-3"`,
-		`End Access for worker-01`, `End Access for release-02`, `End Access for idle-03`,
+		`name="agent_id" value="worker-01"`, `name="agent_id" value="release-02"`, `name="agent_id" value="idle-03"`,
+		`Delete worker-01`, `Delete release-02`, `Delete idle-03`,
 	}
 	expectPage(t, page, http.StatusOK, want, []string{
 		`<details class="agent" open`,
@@ -1716,7 +1717,7 @@ func TestSessionsHoistingDifferingRows(t *testing.T) {
 	page := request(http.MethodGet, "/", nil)
 	body := page.Body.String()
 
-	sections := strings.Split(body, `<div class="agent-wrap card">`)
+	sections := strings.Split(body, `<div class="agent-wrap">`)
 	if len(sections) != 4 {
 		t.Fatalf("got %d agent cards, want 3", len(sections)-1)
 	}
@@ -1758,7 +1759,7 @@ func TestSessionsHoistingDifferingRows(t *testing.T) {
 		t.Errorf("agent C body missing shared expiry:\n%s", bodyC)
 	}
 	if !strings.Contains(bodyC, `<span class="row-meta">Approved by <code><bdi>bob</bdi></code></span>`) ||
-		!strings.Contains(bodyC, `<span class="row-meta">Auto-Approved</span>`) {
+		!strings.Contains(bodyC, `<span class="auto-approved">Auto-Approved</span>`) {
 		t.Errorf("agent C differing approvers missing inline:\n%s", bodyC)
 	}
 
@@ -1832,7 +1833,7 @@ func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
 	page := request(http.MethodGet, "/", nil)
 	body := page.Body.String()
 
-	sections := strings.Split(body, `<div class="agent-wrap card">`)
+	sections := strings.Split(body, `<div class="agent-wrap">`)
 	if len(sections) != 4 {
 		t.Fatalf("got %d agent cards, want 3", len(sections)-1)
 	}
@@ -1843,19 +1844,10 @@ func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
 	if strings.Contains(sumSafe, `pill danger`) {
 		t.Errorf("safe agent summary unexpectedly showed danger pills:\n%s", sumSafe)
 	}
-	for _, want := range []string{
-		`<span class="pill danger">Default Branch</span>`,
-		`<span class="pill danger">Unsafe</span>`,
-	} {
-		if !strings.Contains(sumDU, want) {
-			t.Errorf("release-worker summary missing %q:\n%s", want, sumDU)
-		}
-	}
-	if strings.Contains(sumDU, `<span class="pill danger">Dangerous</span>`) {
-		t.Errorf("release-worker summary should not duplicate Dangerous pill for Default Branch alone:\n%s", sumDU)
+	if !strings.Contains(sumDU, "Unsafe") || strings.Contains(sumDU, "Default Branch") || strings.Contains(sumDU, "Dangerous") {
+		t.Errorf("unexpected release-worker summary: %s", sumDU)
 	}
 	for _, want := range []string{
-		`<span class="pill danger">Default Branch</span>`,
 		`<span class="pill danger">Dangerous</span>`,
 		`<span class="pill danger">Unsafe</span>`,
 	} {
@@ -2165,4 +2157,24 @@ func TestReviewAgentsProjects(t *testing.T) {
 	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{Sessions: []credservice.SessionView{{ID: "auth-1", PrincipalID: "pid-1", Identity: id, AuthorityExpires: base.Add(12 * time.Hour), Grants: gs}}}}
 	page := renderTestUI(t, svc, nil)(http.MethodGet, "/", nil)
 	expectPage(t, page, http.StatusOK, []string{"GitHub Projects:Read", "GitHub Projects:Write", "acme/1", "acme/2", "Revoke GitHub Projects:Read acme/1", "Revoke GitHub Projects:Write acme/2"}, nil)
+}
+
+func TestPRApprovalWarningOncePerList(t *testing.T) {
+	list := permissionListView{}
+	for _, repo := range []string{"acme/widgets", "acme/tools"} {
+		right := repoRightItem{CanApprovePR: true, Badge: rightBadge{Label: "PR:Write"}}
+		list.Entries = append(list.Entries, permissionEntry{Repo: &repoPermissionGroup{
+			Name: repo, RepoRights: []repoRightItem{right, right}, DetailedRepoRights: true,
+		}})
+	}
+	var out bytes.Buffer
+	if err := sessionsTemplate.ExecuteTemplate(&out, "permissionList", list); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(out.String(), prApprovalWarning); got != 1 {
+		t.Fatalf("got %d warnings for two repositories, want 1", got)
+	}
+	if got := strings.Count(out.String(), "PR:Write"); got != 4 {
+		t.Fatalf("got %d visible grants, want 4", got)
+	}
 }

@@ -7,15 +7,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/namestore"
 )
 
 const (
-	// DefaultLeafCertLifetime is the default leaf certificate lifetime (7d).
-	DefaultLeafCertLifetime = 7 * 24 * time.Hour
-	// MinLeafCertLifetime is the minimum configurable leaf lifetime (2d).
-	MinLeafCertLifetime = 2 * 24 * time.Hour
+	// DefaultLeafCertLifetime is the default leaf certificate lifetime (6h).
+	DefaultLeafCertLifetime = 6 * time.Hour
+	// MinLeafCertLifetime is the minimum configurable leaf lifetime (1h).
+	MinLeafCertLifetime = time.Hour
 	// MaxLeafCertLifetime is the maximum configurable leaf lifetime (365d).
 	MaxLeafCertLifetime = 365 * 24 * time.Hour
 	// DefaultMaxIdentityAge is the default maximum enrollment age (30d).
@@ -41,7 +41,7 @@ type AgentIdentityConfig struct {
 	EnrollRateLimit int      `yaml:"enroll-rate-limit,omitempty"`
 }
 
-// EffectiveCertLifetime returns cert-lifetime or the 7d default.
+// EffectiveCertLifetime returns cert-lifetime or the 6h default.
 func (a *AgentIdentityConfig) EffectiveCertLifetime() time.Duration {
 	if a == nil || a.CertLifetime == 0 {
 		return DefaultLeafCertLifetime
@@ -106,7 +106,7 @@ func (a *AgentIdentityConfig) ValidateAndParseCA() (*agentpki.CA, error) {
 	if a.CertLifetime != 0 {
 		d := a.CertLifetime.Std()
 		if d < MinLeafCertLifetime || d > MaxLeafCertLifetime {
-			return nil, fmt.Errorf("config: agent-identity.cert-lifetime must be between 48h (2d) and 8760h (365d) (got %s)", d)
+			return nil, fmt.Errorf("config: agent-identity.cert-lifetime must be between 1h and 8760h (365d) (got %s)", d)
 		}
 	}
 	if a.MaxIdentityAge != 0 {

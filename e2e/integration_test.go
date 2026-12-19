@@ -31,15 +31,15 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/enroll"
+	"github.com/zksecurity/baxter/internal/enrollproto"
+	"github.com/zksecurity/baxter/internal/namestore"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	stsfake "github.com/zksecurity/baxter/internal/testfixture/sts"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 	"golang.org/x/net/html"
 )
 
@@ -282,6 +282,7 @@ func TestIntegration(t *testing.T) {
 	issuer := integrationIssuer(t, pki)
 	bin := buildGatewayBinary(t, "-race")
 	ca := enrolled.Namespace(t, time.Now())
+	ca.CertLifetime = config.Duration(48 * time.Hour)
 	ca.MaxIdentityAge = config.Duration(24 * time.Hour)
 	token := enrolled.Token
 	symRecipient := testSymRecipient
@@ -441,7 +442,8 @@ func TestIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForCheck(t, f, bootstrap, finalBearer, checked.IssuerSPKI)
-	f.expect(t, authenticated, enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusOK, &renewed)
+	nextKey, csr := enrolled.CSR(t)
+	f.expect(t, authenticated, enroll.RouteRenew, "", enrollproto.RenewRequest{CSR: csr}, http.StatusOK, &renewed)
 	if !renewed.Renewed || renewed.PrincipalID != initial.PrincipalID || renewed.Name != initial.Name {
 		t.Fatal("renewal changed enrollment")
 	}
@@ -450,8 +452,14 @@ func TestIntegration(t *testing.T) {
 	if leaf.SerialNumber.Cmp(cert.Leaf.SerialNumber) == 0 || !leaf.NotAfter.After(cert.Leaf.NotAfter) {
 		t.Fatal("renewal did not issue a distinct leaf with a later expiry")
 	}
-	currentCert := &tls.Certificate{Certificate: [][]byte{leaf.Raw}, PrivateKey: cert.PrivateKey, Leaf: leaf}
+	currentCert := &tls.Certificate{Certificate: [][]byte{leaf.Raw}, PrivateKey: nextKey, Leaf: leaf}
+	old := authenticated
 	authenticated = f.agent(t, currentCert)
+	capabilities(authenticated, http.StatusOK)
+	capabilities(old, http.StatusUnauthorized)
+	if _, _, err := f.post(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{}); err == nil {
+		t.Fatal("retired key completed a new handshake")
+	}
 
 	write(plain(ca, finalBearer, initial.EnrolledAt))
 	if err := proc.signal(syscall.SIGHUP); err != nil {
@@ -776,6 +784,17 @@ func loadForm(t *testing.T, client *http.Client, endpoint, action string) uiForm
 	return uiForm{}
 }
 
+func revokeIdentity(t *testing.T, ui *http.Client, origin, principalID string) string {
+	t.Helper()
+	// The agent tree offers deletion, which also ends the enrollment.
+	// Exercise access-only revocation with the signed-in session's CSRF token.
+	csrf := loadForm(t, ui, origin, "/logout").Fields.Get("csrf_token")
+	return submitForm(t, ui, origin, uiForm{Action: "/revoke/identity", Fields: url.Values{
+		"csrf_token":   {csrf},
+		"principal_id": {principalID},
+	}}, http.StatusOK)
+}
+
 func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identity enrollproto.EnrollResponse) {
 	t.Helper()
 	batch := map[string]any{
@@ -837,8 +856,7 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 
 	path = start()
 	previous := loadForm(t, ui, result.URL, path+"/continue")
-	revokePending := loadForm(t, ui, f.uiOrigin, "/revoke/identity")
-	checkPage(submitForm(t, ui, f.uiOrigin, revokePending, http.StatusOK), "No agents currently have active access or pending requests.")
+	checkPage(revokeIdentity(t, ui, f.uiOrigin, identity.PrincipalID), "Active Agents", ">0 agents<")
 	checkPage(submitForm(t, ui, f.uiOrigin, previous, http.StatusNotFound), "This access request was not found")
 
 	path = start()
@@ -852,8 +870,7 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 	}
 	approve = loadForm(t, ui, result.URL, path+"/continue")
 	checkPage(submitForm(t, ui, f.uiOrigin, approve, http.StatusOK), "Access Approved", identity.Name)
-	revoke := loadForm(t, ui, f.uiOrigin, "/revoke/identity")
-	checkPage(submitForm(t, ui, f.uiOrigin, revoke, http.StatusOK), "No agents currently have active access or pending requests.")
+	checkPage(revokeIdentity(t, ui, f.uiOrigin, identity.PrincipalID), "Active Agents", ">0 agents<")
 	resp, err = agent.Get(f.agentOrigin + "/gw/v1/capabilities")
 	if err != nil {
 		t.Fatal(err)

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
+	"github.com/zksecurity/baxter/internal/testfixture/wsguard"
 )
 
 // TestMain fails the run when a test changed the gw state of whoever runs

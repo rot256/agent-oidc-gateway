@@ -12,21 +12,21 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/requestid"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/termtext"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/auditlog/logpolicy"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/enroll"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/gwcompat"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/requestid"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/termtext"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -1500,7 +1500,11 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		existing.privateRead = privateRead
 
 		if len(addedManual) > 0 || addedIntent {
-			c.queueInfoLocked("request_updated", "session", s.id, "request", existing.id)
+			args := []any{"session", s.id, "request", existing.id}
+			if addedIntent {
+				args = append(args, submittedIntentLogArgs(existing.intent)...)
+			}
+			c.queueInfoLocked("request_updated", args...)
 		}
 		c.cleanupEvictedIDLocked(recID, now)
 		rec := c.recordAddLocked(req.Identity, recID, entries, existing, now)
@@ -1562,7 +1566,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	rec := c.recordAddLocked(req.Identity, recID, entries, pr, now)
 
 	if pendingIt != nil {
-		c.queueInfoLocked("request_created", "session", s.id, "request", recID, "intent", pendingIt.intentID, "client", s.client)
+		c.queueInfoLocked("request_created", append([]any{"session", s.id, "request", recID, "client", s.client}, submittedIntentLogArgs(pendingIt)...)...)
 	} else {
 		c.queueInfoLocked("request_created", "session", s.id, "request", recID)
 	}

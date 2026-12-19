@@ -4,7 +4,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/rot256/agent-oidc-gateway/internal/sshwire"
+	"github.com/zksecurity/baxter/internal/sshwire"
 )
 
 const sshExitTransportError = int(sshwire.ExitTransportError)

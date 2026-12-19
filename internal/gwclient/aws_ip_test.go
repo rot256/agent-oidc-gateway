@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 func TestPublicIPv4Responses(t *testing.T) {

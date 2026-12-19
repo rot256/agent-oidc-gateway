@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 // CopySanitizedResponseHeaders copies non-hop-by-hop headers from src to dst.

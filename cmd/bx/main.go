@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/buildinfo"
+	"github.com/zksecurity/baxter/internal/gwclient"
 	"golang.org/x/term"
 )
 
@@ -219,6 +219,8 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) exitCod
 			fmt.Fprintln(opts.stderr, "bx: unknown command; run \"bx --help\" for usage")
 			return exitUsage
 		}
+		ctx, stop := gwclient.WithCommandRotation(ctx)
+		defer stop()
 		return cmd.run(ctx, args[1:], opts)
 	}
 }

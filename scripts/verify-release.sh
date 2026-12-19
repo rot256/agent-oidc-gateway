@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verify a complete downloaded release of agent-oidc-gateway.
+# Verify a complete downloaded release of Baxter.
 #
 # DIR must hold every asset of release <tag>: Baxter binaries
 # baxter_<tag>_linux_{amd64,arm64}, the bx tarballs
@@ -19,7 +19,7 @@ set -euo pipefail
 # the Rekor transparency log. Needs sha256sum, gh (logged in) and cosign.
 # The release workflow runs this script before it publishes a release.
 
-repo_url="https://github.com/rot256/agent-oidc-gateway"
+repo_url="https://github.com/zksecurity/baxter"
 repo="${repo_url#https://github.com/}"
 workflow=".github/workflows/release.yml"
 issuer="https://token.actions.githubusercontent.com"
@@ -45,7 +45,12 @@ for tool in sha256sum gh cosign; do
 done
 
 ref="refs/tags/${tag}"
-identity="${repo_url}/${workflow}@${ref}"
+# The signing workflow identity is fixed at publication, even after a transfer.
+signer="$repo"
+case "$tag" in
+  v0.5.0|v0.6.0) signer="rot256/agent-oidc-gateway" ;;
+esac
+identity="https://github.com/${signer}/${workflow}@${ref}"
 bundle="baxter_${tag}.sigstore.json"
 bx_sums="bx_${tag}_SHA256SUMS"
 
@@ -84,7 +89,7 @@ sha256sum -c --strict "$bx_sums"
 for subject in "${subjects[@]}"; do
   gh attestation verify "$subject" \
     --repo "$repo" \
-    --signer-workflow "${repo}/${workflow}" \
+    --signer-workflow "${signer}/${workflow}" \
     --source-ref "$ref" \
     --deny-self-hosted-runners
   cosign verify-blob-attestation \

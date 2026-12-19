@@ -19,7 +19,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/releasenotes"
+	"github.com/zksecurity/baxter/internal/releasenotes"
 	"golang.org/x/mod/semver"
 )
 

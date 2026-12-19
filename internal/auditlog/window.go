@@ -23,6 +23,14 @@ type Option func(*options)
 type options struct {
 	now            func() time.Time
 	windowMaxBytes int
+	level          slog.Level
+}
+
+// WithLevel sets the lowest level the Logger writes. The default is
+// slog.LevelInfo; slog.LevelDebug adds verbose entries such as the
+// request details and answers for every automatic decision.
+func WithLevel(level slog.Level) Option {
+	return func(o *options) { o.level = level }
 }
 
 // WithClock sets the clock that timestamps lines kept for Window and decides

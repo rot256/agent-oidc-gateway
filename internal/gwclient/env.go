@@ -1,7 +1,7 @@
 // Package gwclient implements the bx agent client core: environment-only
 // endpoint and bootstrap configuration, secure fd-relative workspace state
 // discovery and validation, ML-DSA-65 enrollment with issuer-rotation
-// recovery, daily on-demand certificate renewal, and content-addressed
+// recovery, key rotation and certificate renewal, and content-addressed
 // immutable generated configs.
 package gwclient
 
@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/bearer"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/bearer"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 const (

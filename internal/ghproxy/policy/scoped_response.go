@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/vektah/gqlparser/v2/ast"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
 )
 
 var ErrNotFound = errors.New("GitHub did not find the requested scoped resource")

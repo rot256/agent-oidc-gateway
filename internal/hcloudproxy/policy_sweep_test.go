@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
 )
 
 // stubUpstream: resource "10" of every type is env=dev, everything else is env=prod.

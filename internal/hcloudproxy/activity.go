@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"slices"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/zksecurity/baxter/internal/grants"
 )
 
 type policyRead[T any] struct {

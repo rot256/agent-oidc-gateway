@@ -11,14 +11,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/enroll"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/namestore"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
 )
 
 // ManagerOption customizes Manager construction (primarily for tests).
@@ -37,7 +37,7 @@ type managerOpts struct {
 }
 
 // WithDeciderHTTPClient overrides the HTTP client used by automatic deciders
-// (primarily for tests pointing at fake Jev or OpenAI TLS servers).
+// (primarily for tests pointing at a fake TLS server).
 func WithDeciderHTTPClient(client *http.Client) ManagerOption {
 	return func(o *managerOpts) { o.deciderHTTPClient = client }
 }
@@ -252,13 +252,13 @@ func (m *Manager) initEnrollment(bootstrapCACert *x509.Certificate) {
 			m.audit.drain,
 		),
 		enroll.WithClock(m.opts.now),
-		enroll.WithRenewalGate(func(p agentpki.SealedPrincipal, leaf *x509.Certificate, commit func() (time.Time, *enroll.APIError)) (*enroll.APIError, func()) {
+		enroll.WithRenewalGate(func(peer enroll.Peer, commit func() (time.Time, *enroll.APIError)) (*enroll.APIError, func()) {
 			// Activation publishes the core under the same enrollment lock.
 			c := m.core
 			c.mu.Lock()
 			now, err := commit()
 			if err == nil {
-				c.observeLeafLocked(p, leaf.NotBefore, leaf.NotAfter, now)
+				c.observeRotationLocked(peer, now)
 			}
 			hasAudit := c.enqueuePendingAuditLocked()
 			c.mu.Unlock()
@@ -791,7 +791,35 @@ func (m *Manager) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {
 		return nil, err
 	}
 	c.usage.record("agent_identity_ca", m.enrollment.LastIssue())
-	return c.StatusSnapshot(ctx)
+	snap, err := c.StatusSnapshot(ctx)
+	if err != nil || len(snap.Sessions) == 0 {
+		return snap, err
+	}
+	err = m.enrollment.WithOperatorStore(func(store *namestore.Store) error {
+		// Include idle ancestors in the tree without representing them as live sessions.
+		seen := make(map[string]bool, len(snap.Sessions))
+		for _, session := range snap.Sessions {
+			seen[session.Identity.Name] = true
+		}
+		for i := range snap.Sessions {
+			session := &snap.Sessions[i]
+			session.Parent = store.Parent(session.Identity.Name)
+			for name := session.Parent; name != "" && !seen[name]; {
+				parent, ok := store.LookupEnrollment(name)
+				if !ok || parent.Client != session.Identity.Client {
+					break
+				}
+				seen[name] = true
+				name = store.Parent(parent.Name)
+				snap.IdleParents = append(snap.IdleParents, SessionView{
+					Parent:   name,
+					Identity: IdentityView{Name: parent.Name, Client: parent.Client, EnrolledAt: time.Unix(0, parent.EnrolledAtUnixNano).UTC()},
+				})
+			}
+		}
+		return nil
+	})
+	return snap, err
 }
 
 // Config returns the active decrypted config if unlocked, or nil while locked.

@@ -6,49 +6,55 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/testfixture/statusform"
 )
 
+// decisionsApproveJSON is an approval as the Decisions API answers it. The
+// confidence is the probability of "approve" minus the probability of "deny".
+func decisionsApproveJSON(model string, confidence float64) string {
+	number := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	return `{"model":"` + model + `","answers":[{"type":"choice","name":"decision","choice":"approve","confidence":` + number(confidence) +
+		`,"probabilities":[{"value":"approve","probability":` + number((1+confidence)/2) +
+		`},{"value":"deny","probability":` + number((1-confidence)/2) +
+		`}]},{"type":"predicate","name":"injection","probability":0.01}]}`
+}
+
 func TestIntentApproveAndAgentsPageUI(t *testing.T) {
-	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.93,"deny":0.07},"confidence":0.93}},"model":"jev-1.14.0"}`)
+		_, _ = io.WriteString(w, decisionsApproveJSON("gpt-6-luna-2026-12-14", 0.93))
 	}))
-	defer jevSrv.Close()
+	defer decSrv.Close()
 
 	cfg := testStatusConfig()
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"jev-main": {
-			Kind:     config.DeciderKindJev,
-			Endpoint: jevSrv.URL + "/v1/systemone",
-			Model:    "jev-latest",
-			APIKey:   secret.New("jev-key"),
-		},
+	cfg.Decider = &config.DeciderConfig{
+		FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+		APIKey:    secret.New("luna-key"),
 	}
 	minConf := 0.85
 	cfg.CredentialGroups["auto-gh"] = []string{"github:contents:read acme/*"}
 	cfg.Access["auto-gh"] = &config.AccessEntry{
 		Principals:        []string{"user:approver-1"},
 		Auto:              true,
-		Decider:           "jev-main",
 		AutoMinConfidence: &minConf,
 	}
 
 	log := auditlog.New(&bytes.Buffer{}, 100)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,
 		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
-		credservice.WithDeciderHTTPClient(jevSrv.Client()),
+		credservice.WithDeciderHTTPClient(decSrv.Client()),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +123,7 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 		t.Fatalf("POST approve intent = %d\n%s", postResp.StatusCode, string(postBodyBytes))
 	}
 
-	// 3. Trigger an automatic grant via fake Jev.
+	// 3. Trigger an automatic grant via the fake decider.
 	pair, err := grants.ParsePair("github:contents:read", "acme/app", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +133,7 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 	}
 
 	// 4. GET / (Active Agents) shows active intent, cache count, Clear Cache, Revoke Intent,
-	//    and marks the auto-issued grant with auto:<intent_id>, decider, model, and confidence.
+	//    and leaves out the auto-issued grant's auto:<intent_id>, model and confidence.
 	getAgents := func() string {
 		t.Helper()
 		r, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
@@ -158,7 +164,7 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 			t.Errorf("agents page missing %q\nbody:\n%s", want, agentsBody)
 		}
 	}
-	for _, unwanted := range []string{"auto:" + created.IntentID, "jev-main", "jev-1.14.0", "confidence 0.93"} {
+	for _, unwanted := range []string{"auto:" + created.IntentID, "gpt-6-luna", "confidence 0.93"} {
 		if strings.Contains(agentsBody, unwanted) {
 			t.Errorf("unexpected grant metadata %q", unwanted)
 		}
@@ -212,26 +218,24 @@ func TestIntentApproveAndAgentsPageUI(t *testing.T) {
 }
 
 func TestIntentApprovalHidesCeilingAndChecksAuthz(t *testing.T) {
-	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.93,"deny":0.07},"confidence":0.93}},"model":"systemone-v1"}`)
+		_, _ = io.WriteString(w, decisionsApproveJSON("gpt-6-luna-2026-12-14", 0.93))
 	}))
-	defer jevSrv.Close()
+	defer decSrv.Close()
 
 	cfg := testStatusConfig()
 	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:viewer-2"}}
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"jev-main": {Kind: config.DeciderKindJev, Endpoint: jevSrv.URL + "/v1/systemone", Model: "systemone-v1", APIKey: secret.New("jev-key")},
-	}
+	cfg.Decider = &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("luna-key")}
 	cfg.CredentialGroups["auto-gh"] = []string{"github:contents:read acme/*", "github:pull-requests:write acme/*", "github:full"}
-	cfg.Access["auto-gh"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "jev-main"}
+	cfg.Access["auto-gh"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true}
 
 	var logBuf bytes.Buffer
 	log := auditlog.New(&logBuf, 100)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,
 		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
-		credservice.WithDeciderHTTPClient(jevSrv.Client()))
+		credservice.WithDeciderHTTPClient(decSrv.Client()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +286,7 @@ func TestIntentApprovalHidesCeilingAndChecksAuthz(t *testing.T) {
 		return resp.StatusCode, string(b)
 	}
 
-	// Approval page omits the automatic rule ceiling section (the ceiling stays enforced and sent to deciders).
+	// Approval page omits the automatic rule ceiling section (the ceiling stays enforced and sent to the decider).
 	st, body := get("/approve/"+created.RequestID, cookie)
 	if st != http.StatusOK {
 		t.Fatalf("GET approve = %d", st)
@@ -356,23 +360,21 @@ func TestIntentApprovalHidesCeilingAndChecksAuthz(t *testing.T) {
 // rejected before reaching the approval page or decider; valid intents render in full
 // (no max-height / scroll clipping on .intent-text) with line and byte counts visible.
 func TestIntentR2PaddingRejectedAndFullTextRendered(t *testing.T) {
-	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.93,"deny":0.07},"confidence":0.93}},"model":"jev-1.14.0"}`)
+		_, _ = io.WriteString(w, decisionsApproveJSON("gpt-6-luna-2026-12-14", 0.93))
 	}))
-	defer jevSrv.Close()
+	defer decSrv.Close()
 
 	cfg := testStatusConfig()
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"jev-main": {Kind: config.DeciderKindJev, Endpoint: jevSrv.URL + "/v1/systemone", Model: "jev-latest", APIKey: secret.New("k")},
-	}
+	cfg.Decider = &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")}
 	cfg.CredentialGroups["auto-gh"] = []string{"github:contents:read acme/*"}
-	cfg.Access["auto-gh"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "jev-main"}
+	cfg.Access["auto-gh"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true}
 
 	log := auditlog.New(&bytes.Buffer{}, 100)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,
 		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
-		credservice.WithDeciderHTTPClient(jevSrv.Client()))
+		credservice.WithDeciderHTTPClient(decSrv.Client()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,25 +458,23 @@ func TestIntentR2PaddingRejectedAndFullTextRendered(t *testing.T) {
 }
 
 func TestIntentApprovalAndAgentsPageRenderFixedAndIdleWithMax(t *testing.T) {
-	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
+		_, _ = io.WriteString(w, decisionsApproveJSON("gpt-6-luna-2026-12-14", 0.95))
 	}))
-	defer jevSrv.Close()
+	defer decSrv.Close()
 
 	cfg := testStatusConfig()
 	cfg.Lifetimes.Idle = new(config.Lifetime(8 * time.Hour))
 	cfg.Lifetimes.Max = new(config.Lifetime(24 * time.Hour))
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"jev-main": {Kind: config.DeciderKindJev, Endpoint: jevSrv.URL + "/v1/systemone", Model: "jev-1", APIKey: secret.New("k")},
-	}
+	cfg.Decider = &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("k")}
 	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}
-	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "jev-main"}
+	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true}
 
 	log := auditlog.New(&bytes.Buffer{}, 100)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,
 		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
-		credservice.WithDeciderHTTPClient(jevSrv.Client()),
+		credservice.WithDeciderHTTPClient(decSrv.Client()),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -548,11 +548,11 @@ func TestIntentApprovalAndAgentsPageRenderFixedAndIdleWithMax(t *testing.T) {
 }
 
 func TestMixedIntentAndPairsApprovalPageUI(t *testing.T) {
-	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
+		_, _ = io.WriteString(w, decisionsApproveJSON("gpt-6-luna-2026-12-14", 0.95))
 	}))
-	defer jevSrv.Close()
+	defer decSrv.Close()
 
 	cfg := testStatusConfig()
 	cfg.Lifetimes = config.LifetimesConfig{
@@ -561,23 +561,19 @@ func TestMixedIntentAndPairsApprovalPageUI(t *testing.T) {
 			Max:  new(config.Lifetime(24 * time.Hour)),
 		},
 	}
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"jev-main": {
-			Kind:     config.DeciderKindJev,
-			Endpoint: jevSrv.URL + "/v1/systemone",
-			Model:    "jev-latest",
-			APIKey:   secret.New("jev-key"),
-		},
+	cfg.Decider = &config.DeciderConfig{
+		FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+		APIKey:    secret.New("luna-key"),
 	}
 	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}
 	cfg.CredentialGroups["manual-issues"] = []string{"github:issues:write acme/*"}
-	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "jev-main"}
+	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true}
 	cfg.Access["manual-issues"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
 
 	log := auditlog.New(&bytes.Buffer{}, 100)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,
 		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
-		credservice.WithDeciderHTTPClient(jevSrv.Client()),
+		credservice.WithDeciderHTTPClient(decSrv.Client()),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -672,28 +668,24 @@ func TestMixedIntentAndPairsApprovalPageUI(t *testing.T) {
 }
 
 func TestIntentReplacementApprovalPageUI(t *testing.T) {
-	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
+		_, _ = io.WriteString(w, decisionsApproveJSON("gpt-6-luna-2026-12-14", 0.95))
 	}))
-	defer jevSrv.Close()
+	defer decSrv.Close()
 
 	cfg := testStatusConfig()
-	cfg.Deciders = map[string]config.DeciderConfig{
-		"jev-main": {
-			Kind:     config.DeciderKindJev,
-			Endpoint: jevSrv.URL + "/v1/systemone",
-			Model:    "jev-latest",
-			APIKey:   secret.New("jev-key"),
-		},
+	cfg.Decider = &config.DeciderConfig{
+		FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+		APIKey:    secret.New("luna-key"),
 	}
 	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read acme/*"}
-	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true, Decider: "jev-main"}
+	cfg.Access["auto-read"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, Auto: true}
 
 	log := auditlog.New(&bytes.Buffer{}, 200)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log,
 		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
-		credservice.WithDeciderHTTPClient(jevSrv.Client()),
+		credservice.WithDeciderHTTPClient(decSrv.Client()),
 	)
 	if err != nil {
 		t.Fatal(err)

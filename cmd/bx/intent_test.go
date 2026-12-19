@@ -13,26 +13,26 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+	"github.com/zksecurity/baxter/internal/testfixture/quictest"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/namestore"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 func TestBXIntentCLIWorkflow(t *testing.T) {
-	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.96,"deny":0.04},"confidence":0.96}},"model":"jev-1.14.0"}`)
+		_, _ = io.WriteString(w, `{"model":"gpt-6-luna","answers":[{"type":"choice","name":"decision","choice":"approve","confidence":0.96,"probabilities":[{"value":"approve","probability":0.98},{"value":"deny","probability":0.02}]},{"type":"predicate","name":"injection","probability":0.01}]}`)
 	}))
-	defer jevSrv.Close()
+	defer decSrv.Close()
 
 	baseNow := time.Now().UTC().Truncate(time.Second)
 	dir := t.TempDir()
@@ -74,13 +74,9 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 				Max:  new(config.Lifetime(8 * time.Hour)),
 			},
 		},
-		Deciders: map[string]config.DeciderConfig{
-			"jev": {
-				Kind:     config.DeciderKindJev,
-				Endpoint: jevSrv.URL + "/v1/systemone",
-				Model:    "jev-latest",
-				APIKey:   secret.New("jev-key"),
-			},
+		Decider: &config.DeciderConfig{
+			FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+			APIKey:    secret.New("luna-key"),
 		},
 		CredentialGroups: map[string][]string{
 			"auto-gh": {"github:contents:read acme/*"},
@@ -91,7 +87,6 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 			"auto-gh": {
 				Principals:        []string{"user:alice"},
 				Auto:              true,
-				Decider:           "jev",
 				AutoMinConfidence: &minConf,
 			},
 		},
@@ -113,7 +108,7 @@ func TestBXIntentCLIWorkflow(t *testing.T) {
 		cfg,
 		auditlog.New(io.Discard, 50),
 		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
-		credservice.WithDeciderHTTPClient(jevSrv.Client()),
+		credservice.WithDeciderHTTPClient(decSrv.Client()),
 	)
 	if err != nil {
 		_ = rawLn.Close()

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/gwclient"
 )
 
 // Every `gw ssh` example in the skill runs on the box as written. ssh (and

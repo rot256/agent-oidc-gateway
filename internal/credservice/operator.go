@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/zksecurity/baxter/internal/enroll"
+	"github.com/zksecurity/baxter/internal/namestore"
 )
 
 // OperatorInfo is presentation-only metadata. It is intentionally separate
@@ -64,6 +64,15 @@ func (m *Manager) ManageOperator(ctx context.Context, actor string, groups []str
 		if !c.canRevokeAll(actor, live) {
 			return ErrNotAuthorized
 		}
+		if action == "delete" {
+			removed, err := store.DeleteTree(target)
+			if err != nil {
+				return err
+			}
+			c.revokeMatchingLocked(func(p enroll.Peer) bool { return removed[p.Principal().Name()] })
+			c.queueInfoLocked("agent_deleted", "agent_id", target, "count", len(removed), "actor", actor)
+			return nil
+		}
 		if action == "rename" {
 			label = strings.TrimSpace(label)
 			if label == target {
@@ -97,7 +106,7 @@ func (m *Manager) ManageOperator(ctx context.Context, actor string, groups []str
 		default:
 			return ErrNotAuthorized
 		}
-		c.revokeClientLocked(target)
+		c.revokeMatchingLocked(func(p enroll.Peer) bool { return p.Principal().Client() == target })
 		if action == "block" {
 			c.queueInfoLocked("client_blocked", "client", target, "actor", actor)
 		} else {
@@ -107,20 +116,20 @@ func (m *Manager) ManageOperator(ctx context.Context, actor string, groups []str
 	})
 }
 
-func (c *memoryCore) revokeClientLocked(client string) {
+func (c *memoryCore) revokeMatchingLocked(matches func(enroll.Peer) bool) {
 	peers := make(map[string]enroll.Peer)
 	for id, s := range c.active {
-		if s.principal.Client() == client {
+		if matches(s.peer) {
 			peers[id] = s.peer
 		}
 	}
 	for id, f := range c.operations {
-		if f.peer.Principal().Client() == client {
+		if matches(f.peer) {
 			peers[id] = f.peer
 		}
 	}
 	for id, state := range c.identities {
-		if state.peer.Principal().Client() == client {
+		if matches(state.peer) {
 			peers[id] = state.peer
 		}
 	}

@@ -19,10 +19,10 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/gitident"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/gitident"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
 )
 
 const (
@@ -167,7 +167,7 @@ type MissingSignCommitGrantError struct {
 	// the message says to ask the human instead of naming bx add.
 	Refused bool
 	// RequiresIntent is set when sign:commit is reachable only through an
-	// approvers: auto rule and the session has no live approved intent.
+	// approvers: decider rule and the session has no live approved intent.
 	RequiresIntent bool
 }
 
@@ -198,7 +198,7 @@ type MissingSignTagGrantError struct {
 	// the message says to ask the human instead of naming bx add.
 	Refused bool
 	// RequiresIntent is set when sign:tag is reachable only through an
-	// approvers: auto rule and the session has no live approved intent.
+	// approvers: decider rule and the session has no live approved intent.
 	RequiresIntent bool
 }
 

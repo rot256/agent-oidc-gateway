@@ -7,18 +7,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 func TestHumanApprovalsAcrossRestart(t *testing.T) {
 	for _, mode := range []string{"live", "revoked", "expired", "disabled", "damaged"} {
 		t.Run(mode, func(t *testing.T) {
-			srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) { return 200, jevApproveJSON(.95, "systemone-v1") })
+			srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) { return 200, openAIApproveAtJSON("gpt-6-luna", 0.95) })
 			now, advance := reviewTestClock()
-			cfg := enrolled.Config(t, intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/chat/completions"), now())
+			cfg := enrolled.Config(t, intentTestConfig(t, srv.URL+"/v1/decisions"), now())
 			open := func() *Manager {
 				m, err := NewUnlocked(cfg, nil, WithClock(now), WithDeciderHTTPClient(srv.Client()), WithGitHubRepoResolver(githubrepo.Resolve))
 				if err != nil {
@@ -46,6 +46,17 @@ func TestHumanApprovalsAcrossRestart(t *testing.T) {
 				t.Fatalf("snapshot: %v", err)
 			}
 			advance(5 * time.Minute)
+			original := req
+			if mode == "live" {
+				advance(10 * time.Minute)
+				req = stageReplacement(t, m, req, id)
+				// Recover a staged replacement before the first use.
+				if err := m.Close(); err != nil {
+					t.Fatal(err)
+				}
+				m = open()
+				admitTestPeer(t, m, req)
+			}
 			if mode == "revoked" {
 				ctx := WithActorIdentity(t.Context(), "https://idp.example.com", "alice")
 				if err := m.RevokeGrant(ctx, pending.SessionID, approved.GrantID, "alice", nil); err != nil {
@@ -70,6 +81,11 @@ func TestHumanApprovalsAcrossRestart(t *testing.T) {
 				}
 			}
 			m = open()
+			if mode == "live" {
+				if _, err := m.Admit(original); err == nil {
+					t.Fatal("restart accepted retired key")
+				}
+			}
 			id = admitTestPeer(t, m, req)
 			list, err := m.ListIntents(t.Context(), id)
 			if err != nil {
@@ -103,8 +119,8 @@ func TestHumanApprovalsAcrossRestart(t *testing.T) {
 }
 
 func TestExplicitAddBypassesIntent(t *testing.T) {
-	srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) { return 200, jevApproveJSON(.95, "systemone-v1") })
-	cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/chat/completions")
+	srv, calls := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) { return 200, openAIApproveAtJSON("gpt-6-luna", 0.95) })
+	cfg := intentTestConfig(t, srv.URL+"/v1/decisions")
 	m, _, id := newIntentTestManager(t, cfg, srv.Client(), nil)
 	request, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app"})
 	if err != nil {
@@ -135,9 +151,9 @@ func TestDisableIntentsDuringDecision(t *testing.T) {
 	srv, _ := newFakeDeciderServer(t, func(*http.Request, []byte) (int, string) {
 		close(started)
 		<-finish
-		return 200, jevApproveJSON(.95, "systemone-v1")
+		return 200, openAIApproveAtJSON("gpt-6-luna", 0.95)
 	})
-	cfg := intentTestConfig(t, srv.URL+"/v1/systemone", srv.URL+"/v1/chat/completions")
+	cfg := intentTestConfig(t, srv.URL+"/v1/decisions")
 	m, _, _ := newIntentTestManager(t, cfg, srv.Client(), nil)
 	peer, id := enrollTestPeer(t, m)
 	first, err := m.CreateIntent(t.Context(), id, CreateIntentInput{Text: "Read acme/app"})

@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"encoding/json"
 	"io"
 	"io/fs"
 	"net/http"
@@ -14,18 +15,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/bearer"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/bearer"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/oracletools"
 )
 
-// TestCFOracle runs the pinned Cloudflare cf CLI through `bx cf` and the
+// TestCFOracle runs the selected Cloudflare cf CLI through `bx cf` and the
 // plain `cf` argv0 link against a real Baxter and the Cloudflare fake.
 // Every invocation runs with Baxter as cf's API base; without a
 // selectable grant, commands that call the API print Baxter's answer.
 func TestCFOracle(t *testing.T) {
-	cf := cfOracle(t)
+	cf, version := cfOracle(t)
 	root := t.TempDir()
 	if err := os.Chmod(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -89,7 +91,7 @@ func TestCFOracle(t *testing.T) {
 	noGrant := func(extra []string, name string, args ...string) {
 		t.Helper()
 		got := run(extra, name, args...)
-		if got.code == 0 || got.out != "" || !strings.Contains(got.err, cfNoGrantMessage) {
+		if got.code == 0 || got.out != "" || !cfNoGrantError(got.err) {
 			t.Fatalf("%s %q without a grant: %+v", name, args, got)
 		}
 		if _, vars := cfEnv(); !strings.HasPrefix(vars["CLOUDFLARE_API_TOKEN"], bearer.ForwardPrefix) {
@@ -102,7 +104,7 @@ func TestCFOracle(t *testing.T) {
 
 	// Without a grant, commands that do not call the API work unchanged.
 	{
-		if got := run(nil, link, "--version"); got.code != 0 || got.out != "1.1.0\n" {
+		if got := run(nil, link, "--version"); got.code != 0 || got.out != version+"\n" {
 			t.Fatalf("cf --version: %+v", got)
 		}
 		if got := run(nil, link, "--help"); got.code != 0 || !strings.Contains(got.out, "dns") {
@@ -228,7 +230,7 @@ func TestCFOracle(t *testing.T) {
 	f.approveAdd(t, run(nil, gw, "add", "cloudflare:workers=account"))
 	before := len(f.cf.SeenProtectedAuth())
 	got := run(nil, link, list...)
-	if got.code == 0 || !strings.Contains(got.err, cfNoGrantMessage) || len(f.cf.SeenProtectedAuth()) != before {
+	if got.code == 0 || !cfNoGrantError(got.err) || len(f.cf.SeenProtectedAuth()) != before {
 		t.Fatalf("several grants without a selection: %+v", got)
 	}
 
@@ -271,14 +273,14 @@ func TestCFOracle(t *testing.T) {
 		}
 		// A selection standing access does not cover gets Baxter's answer.
 		got := run([]string{"BX_CLOUDFLARE_GRANT=dns@example.org"}, link, "dns", "records", "list", "--zone", f.cf.ZoneID("example.org"))
-		if got.code == 0 || !strings.Contains(got.err, cfNoGrantMessage) || len(f.cf.SeenProtectedAuth()) != 2 {
+		if got.code == 0 || !cfNoGrantError(got.err) || len(f.cf.SeenProtectedAuth()) != 2 {
 			t.Fatalf("selection outside standing access: %+v", got)
 		}
 	})
 }
 
-// cfOracle returns the pinned cf binary, or skips the test without one.
-func cfOracle(t *testing.T) string {
+// cfOracle returns the cf binary and the version selected by the test manifest.
+func cfOracle(t *testing.T) (string, string) {
 	t.Helper()
 	cf := os.Getenv("GW_CF_ORACLE")
 	if cf == "" && os.Getenv("GW_REQUIRE_CF_ORACLE") == "" {
@@ -287,16 +289,17 @@ func cfOracle(t *testing.T) string {
 	if !filepath.IsAbs(cf) {
 		t.Fatal("the cf oracle must be provisioned at an absolute path")
 	}
-	return cf
+	tool, _ := oracletools.MustTool(t, "cf")
+	return cf, tool.Version
 }
 
-// TestCFOracleUnusableGateway runs the pinned cf CLI for an enrolled agent
+// TestCFOracleUnusableGateway runs the selected cf CLI for an enrolled agent
 // with Cloudflare grants whose Baxter cannot be used: at the live bearer
 // limit, locked, and stopped. cf still runs, pointed at an API base that
 // reaches nothing, after one note on stderr; a malformed selection is still
 // refused before cf starts.
 func TestCFOracleUnusableGateway(t *testing.T) {
-	cf := cfOracle(t)
+	cf, version := cfOracle(t)
 	root := t.TempDir()
 	if err := os.Chmod(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -348,7 +351,7 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 	local := func(t *testing.T, reason string) {
 		t.Helper()
 		note := "bx cf: " + reason
-		if got := run(t, nil, link, "--version"); got.code != 0 || got.out != "1.1.0\n" || !strings.HasPrefix(got.err, note) ||
+		if got := run(t, nil, link, "--version"); got.code != 0 || got.out != version+"\n" || !strings.HasPrefix(got.err, note) ||
 			!strings.HasSuffix(got.err, "; cf commands that call the Cloudflare API will fail\n") || strings.Count(got.err, "\n") != 1 {
 			t.Fatalf("cf --version: %+v", got)
 		}
@@ -425,8 +428,29 @@ func (f *bearerFixture) approveAdd(t *testing.T, add commandResult) {
 	f.approve(t, id)
 }
 
-// cfNoGrantMessage is Baxter's answer to cf without a grant, as cf
-// prints it.
-const cfNoGrantMessage = `[10000] No Cloudflare grant for this request. Run "bx caps --full" to see the Cloudflare scopes, ` +
+const cfNoGrantMessage = `No Cloudflare grant for this request. Run "bx caps --full" to see the Cloudflare scopes, ` +
 	`then "bx add cloudflare:<scope>=<zone>" or "bx add cloudflare:<scope>=account". ` +
 	`With several Cloudflare grants, or when "bx add" prints "standing" for the zone, set BX_CLOUDFLARE_GRANT=<scope>@<zone>.`
+
+// cf 1.1 prints a plain error. As of 1.2, cf writes JSON to a non-terminal.
+func cfNoGrantError(stderr string) bool {
+	if strings.Contains(stderr, "[10000] "+cfNoGrantMessage) {
+		return true
+	}
+	var response struct {
+		Error struct {
+			Status  int
+			Message string
+			Errors  []struct {
+				Code    int
+				Message string
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(stderr), &response); err != nil {
+		return false
+	}
+	e := response.Error
+	return e.Status == http.StatusForbidden && e.Message == cfNoGrantMessage &&
+		len(e.Errors) == 1 && e.Errors[0].Code == 10000 && e.Errors[0].Message == cfNoGrantMessage
+}

@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/gwclient"
 )
 
 func (opts cliOptions) sessionOptions() gwclient.SessionOptions {
@@ -47,9 +47,10 @@ func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, st
 // runAWSTool runs aws in place, or supervised when standing AWS access bound
 // the selection's last credentials to a public source IP bx reported.
 func runAWSTool(ctx context.Context, path string, argv, environ []string, opts gwclient.SessionOptions, stderr io.Writer) exitCode {
+	keep := gwclient.MaintainExisting(ctx, opts)
 	recorded, bound := gwclient.RecordedAWSSourceIP(ctx, opts)
 	if !bound {
-		return execNativeTool(path, argv[0], argv[1:], environ, stderr)
+		return runNativeWithRelay(path, argv[0], argv[1:], environ, stderr, nil, keep)
 	}
 	nextEnv, err := withIncrementedWrapDepth(environ)
 	if err != nil {

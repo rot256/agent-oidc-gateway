@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/gwclient"
 )
 
 func printGitUsage(w io.Writer) {
@@ -115,7 +115,7 @@ func runGit(ctx context.Context, args []string, opts cliOptions) exitCode {
 	// Exec the single selected regular executable file directly; do not try to
 	// emulate shell ENOEXEC/bad-interpreter fallback across later PATH entries
 	// so the launched binary always matches BX_INTERNAL_GIT_BIN.
-	return execNativeTool(absGitBin, "git", plan.Args, plan.Env, opts.stderr)
+	return runNativeWithRelay(absGitBin, "git", plan.Args, plan.Env, opts.stderr, nil, gwclient.MaintainExisting(ctx, opts.sessionOptions()))
 }
 
 func runGitSSHHelper(ctx context.Context, sshArgs []string, opts cliOptions) exitCode {

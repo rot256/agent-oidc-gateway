@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 // forbiddenChecksGitHub answers like GitHub does for a fine-grained personal

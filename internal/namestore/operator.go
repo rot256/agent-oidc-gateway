@@ -7,8 +7,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/termtext"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/termtext"
 )
 
 var ErrInvalidLabel = errors.New("invalid agent display name")
@@ -91,4 +91,44 @@ func (s *Store) SetBlocked(client string, blocked bool) error {
 		}
 		return nil
 	})
+}
+
+// Parent returns the immutable enrollment link, never an operator label.
+func (s *Store) Parent(name string) string {
+	snap := s.readSnapshot.Load()
+	if snap == nil || s.fenced.Load() {
+		return ""
+	}
+	return snap.Enrollments[name].Parent
+}
+
+// DeleteTree retires an enrollment and its descendants in one snapshot.
+// Allocated names are never reused, including after compaction.
+func (s *Store) DeleteTree(name string) (map[string]bool, error) {
+	removed := map[string]bool{}
+	err := s.updateOperator(func(next *Snapshot) error {
+		root, ok := next.Enrollments[name]
+		if !ok {
+			return ErrUnknownRecord
+		}
+		children := make(map[string][]string)
+		for id, rec := range next.Enrollments {
+			if rec.Client == root.Client && rec.Parent != "" {
+				children[rec.Parent] = append(children[rec.Parent], id)
+			}
+		}
+		queue := []string{name}
+		for len(queue) > 0 {
+			id := queue[0]
+			queue = append(queue[1:], children[id]...)
+			delete(next.Enrollments, id)
+			next.CompactedEnrollments++
+			removed[id] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return removed, nil
 }

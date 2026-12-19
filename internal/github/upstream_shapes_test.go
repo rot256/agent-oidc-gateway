@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubscopes"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/testfixture/githubscopes"
 )
 
 // These tests answer Baxter with responses shaped as GitHub sends

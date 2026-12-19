@@ -1,7 +1,6 @@
 package enroll
 
 import (
-	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -14,15 +13,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/enrollproto"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/gwcompat"
+	"github.com/zksecurity/baxter/internal/namestore"
+	"github.com/zksecurity/baxter/internal/strictjson"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 const (
@@ -35,7 +34,7 @@ const (
 
 	maxEnrollBodyBytes = 64 << 10
 	maxCheckBodyBytes  = 16 << 10
-	maxRenewBodyBytes  = 4 << 10
+	maxRenewBodyBytes  = 16 << 10
 )
 
 type errorEnvelope struct {
@@ -611,15 +610,8 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ServeRenew handles POST /gw/v1/renew (mTLS only, issuing a refreshed leaf
-// certificate for the same key, name, principal ID, nonce, and enrolled_at
-// without mutating namestore).
-//
-// Returns a clean no-op before checking the hourly cooldown when current
-// policy cannot extend the leaf at whole-second precision. Because identity is
-// bound to the key and name rather than certificate serials, older unexpired
-// certificates for the same key remain usable until expiry and a lost renewal
-// reply requires no special recovery state.
+// ServeRenew signs a replacement key. Until the client uses the new leaf
+// over mTLS, it can recover a lost response using its current key.
 func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	r = gwcompat.Mark(r)
@@ -638,7 +630,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Decode optional small body outside s.mu so slow clients never block state transitions.
+	// Decode the CSR outside s.mu so slow clients never block state transitions.
 	var req enrollproto.RenewRequest
 	if decErr := decodeStrictJSON(r, maxRenewBodyBytes, &req, true); decErr != nil {
 		s.logOutcome(r.Method, RouteRenew, "", "", decErr.Code.String(), start)
@@ -646,6 +638,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pubKey, csrErr := agentpki.ParseAndVerifyCSR([]byte(req.CSR))
 	var (
 		resp        enrollproto.RenewResponse
 		client      string
@@ -675,9 +668,9 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 		}
 		newNotAfter := agentpki.FloorWholeSecond(candidate)
 
-		// No-op branch when policy cannot extend the leaf at whole-second
-		// precision. Checked BEFORE the hourly throttle.
-		if !newNotAfter.After(origLeaf.NotAfter) {
+		// Even at the enrollment ceiling a fresh key retires the previous
+		// fingerprint. An empty request can only report an unchanged expiry.
+		if req.CSR == "" && !newNotAfter.After(origLeaf.NotAfter) {
 			if s.afterSignHook != nil {
 				s.afterSignHook(r.Context())
 			}
@@ -729,13 +722,12 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			apiErr = &APIError{Status: http.StatusForbidden, Code: errcode.EnrollmentExpired, Message: "cannot extend leaf within enrollment lifetime"}
 			return
 		}
-		pubKey, ok := origLeaf.PublicKey.(*mldsa.PublicKey)
-		if !ok {
-			apiErr = &APIError{Status: http.StatusForbidden, Code: errcode.InvalidKey, Message: "peer certificate key is not ML-DSA-65"}
-			return
-		}
 		if gwcompat.Check(r.Context()) != nil {
 			apiErr = upgradeRequired
+			return
+		}
+		if csrErr != nil || pubKey.Equal(origLeaf.PublicKey) {
+			apiErr = &APIError{Status: http.StatusBadRequest, Code: errcode.InvalidCSR, Message: "a signed CSR with a fresh ML-DSA-65 key is required"}
 			return
 		}
 		newSerialBig, err := agentpki.RandomSerial128()
@@ -775,6 +767,9 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: errcode.CertificateExpired, Message: "renewed certificate is not valid at publication"}
 			}
 
+			if err := s.store.RotateKey(principal, agentpki.SPKIDigest(newLeafCert.RawSubjectPublicKeyInfo)); err != nil {
+				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreUnavailable, Message: "could not stage replacement key"}
+			}
 			s.renewLast[principal.ID()] = pubNow
 			outcome = "renewed"
 			resp = enrollproto.RenewResponse{
@@ -792,15 +787,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			s.logOutcomeLocked(r.Method, RouteRenew, client, principalID, outcome, start)
 			return pubNow, nil
 		}
-		if s.renewalGate != nil {
-			var after func()
-			apiErr, after = s.renewalGate(principal, newLeafCert, commit)
-			if after != nil {
-				s.postUnlock = append(s.postUnlock, after)
-			}
-		} else {
-			_, apiErr = commit()
-		}
+		apiErr = s.publishRotationLocked(principal, commit)
 	}()
 
 	if apiErr != nil {

@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/credservice"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
 )
 
 func (r *viewReader) runDetails(identity credservice.Identity, runPath []string, run ghWorkflowRun, jobs []api.CIJob, includeArtifacts bool) (*api.CIRunDetails, error) {

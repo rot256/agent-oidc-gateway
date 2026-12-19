@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/zksecurity/baxter/internal/errcode"
 )
 
 const Route = "/gw/v1/github/proxy"

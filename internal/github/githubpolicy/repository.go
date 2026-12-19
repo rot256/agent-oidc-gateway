@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/strictjson"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 // ErrRepoNotFound marks a repository GitHub does not show under the
@@ -182,7 +182,7 @@ func NewRepoIdentityResolverTransport(cfg GitHubConfig, transport http.RoundTrip
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		req.Header.Set("User-Agent", "agent-oidc-gateway")
+		req.Header.Set("User-Agent", "baxter")
 		resp, err := client.Do(req)
 		if err != nil {
 			return RepoIdentity{}, ErrRepoLookupFailed

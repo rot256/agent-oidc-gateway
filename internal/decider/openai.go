@@ -4,184 +4,356 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/strictjson"
 )
 
-const openAISystemPrompt = "You are a permission decider for Baxter. " +
-	"The user message is a JSON object with the decision input. " +
-	decisionInstructions +
-	" Approve when: " + decisionApproveCriteria +
-	" Deny when: " + decisionDenyCriteria +
-	" Give a brief reason under 200 characters. Explain the deciding factor without quoting the intent, inputs or descriptions. Respond with JSON matching the schema."
-
-// OpenAIClient calls an OpenAI-compatible chat completions endpoint using
-// structured JSON schema outputs.
-type OpenAIClient struct {
-	endpoint     string
-	model        string
-	acceptModels []string
+// OpenAIDecider runs the fast check through the OpenAI Decisions API and the
+// slow check through the OpenAI Responses API.
+type OpenAIDecider struct {
 	apiKey       secret.String
 	timeout      time.Duration
 	client       *http.Client
+	acceptModels []string
+
+	// Fast check.
+	endpoint           string
+	model              string
+	instructions       string
+	injectionQuestion  string
+	approveConfidence  map[Tier]float64
+	denyConfidence     float64
+	injectionThreshold float64
+
+	// Slow check.
+	mode              config.SlowCheckMode
+	slowCheckEndpoint string
+	slowCheckModel    string
+	effort            string
+	prompt            string
 }
 
-// Kind returns config.DeciderKindOpenAI.
-func (c *OpenAIClient) Kind() config.DeciderKind { return config.DeciderKindOpenAI }
+const (
+	questionDecision  = "decision"
+	questionInjection = "injection"
 
-type openAIRequest struct {
-	Model          string               `json:"model"`
-	Messages       []openAIMessage      `json:"messages"`
-	ResponseFormat openAIResponseFormat `json:"response_format"`
-}
+	answerChoice    = "choice"
+	answerPredicate = "predicate"
+	answerRefusal   = "refusal"
 
-type openAIMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
+	// probabilitySumTolerance bounds how far the two choice probabilities
+	// may be from summing to one.
+	probabilitySumTolerance = 1e-5
+)
 
-type openAIResponseFormat struct {
-	Type       string           `json:"type"`
-	JSONSchema openAIJSONSchema `json:"json_schema"`
-}
-
-type openAIJSONSchema struct {
-	Name   string         `json:"name"`
-	Strict bool           `json:"strict"`
-	Schema map[string]any `json:"schema"`
-}
-
-type openAIResponse struct {
-	Model   string `json:"model"`
-	Choices []struct {
-		FinishReason string `json:"finish_reason"`
-		Message      struct {
-			Content string `json:"content"`
-			Refusal string `json:"refusal"`
-		} `json:"message"`
-	} `json:"choices"`
-}
-
-type openAIDecisionPayload struct {
-	Decision Choice `json:"decision"`
-	Reason   string `json:"reason"`
-}
-
-var openAIDecisionSchema = map[string]any{
-	"type": "object",
-	"properties": map[string]any{
-		"decision": map[string]any{
-			"type": "string",
-			"enum": []Choice{ChoiceApprove, ChoiceDeny},
-		},
-		"reason": map[string]any{
-			"type": "string",
-		},
-	},
-	"required":             []string{"decision", "reason"},
-	"additionalProperties": false,
-}
-
-// Decide sends the structured Input to the OpenAI-compatible API and approves
-// only when the structured output contains decision == "approve".
-func (c *OpenAIClient) Decide(ctx context.Context, in Input, _ Options) (Result, error) {
-	stateJSON, err := json.Marshal(in)
+// Decide runs the fast check and, depending on the mode and on what the fast
+// check answered, the slow check.
+func (d *OpenAIDecider) Decide(ctx context.Context, in Input, opts Options) (Result, error) {
+	request, facts, tier := requestText(in)
+	if tier == TierRefused {
+		return Result{Stage: StageChecks, Tier: tier, Checks: facts, Reason: ReasonDenied}, nil
+	}
+	fast, err := d.fastCheck(ctx, request, in.Request)
+	res := Result{
+		Stage:                StageFastCheck,
+		Tier:                 tier,
+		Checks:               facts,
+		Threshold:            max(d.approveConfidence[tier], opts.MinConfidence),
+		Model:                fast.model,
+		Choice:               fast.choice,
+		Confidence:           fast.confidence,
+		Probabilities:        fast.probabilities,
+		InjectionProbability: fast.injection,
+	}
 	if err != nil {
-		return Result{}, &CallError{Kind: ErrKindTransport, Err: err}
+		return res, err
+	}
+	if d.flagged(fast.injection) {
+		res.Reason = ReasonPossibleInjection
+		return res, nil
+	}
+	// lean is positive when the fast check leans to approve, in [-1, 1].
+	lean := fast.probabilities[string(ChoiceApprove)] - fast.probabilities[string(ChoiceDeny)]
+	if d.mode != config.SlowCheckAlways && fast.choice == ChoiceApprove && lean >= res.Threshold-thresholdSlack {
+		res.Approved = true
+		return res, nil
+	}
+	if d.mode == config.SlowCheckNever || (fast.choice == ChoiceDeny && -lean >= d.denyConfidence-thresholdSlack) {
+		res.Reason = ReasonLowConfidence
+		if fast.choice == ChoiceDeny {
+			res.Reason = ReasonDenied
+		}
+		return res, nil
 	}
 
-	payload := openAIRequest{
-		Model: c.model,
-		Messages: []openAIMessage{
-			{Role: "system", Content: openAISystemPrompt},
-			{Role: "user", Content: string(stateJSON)},
-		},
-		ResponseFormat: openAIResponseFormat{
-			Type: "json_schema",
-			JSONSchema: openAIJSONSchema{
-				Name:   "baxter_permission_decision",
-				Strict: true,
-				Schema: openAIDecisionSchema,
-			},
-		},
+	choice, model, err := d.slowCheck(ctx, request)
+	res.Stage, res.Model, res.SlowCheckChoice = StageSlowCheck, model, choice
+	if err != nil {
+		return res, err
 	}
+	if choice == ChoiceApprove {
+		res.Approved = true
+	} else {
+		res.Reason = ReasonDenied
+	}
+	return res, nil
+}
+
+// flagged reports whether the injection question's probability refuses the request.
+func (d *OpenAIDecider) flagged(probability float64) bool {
+	return probability >= d.injectionThreshold-thresholdSlack
+}
+
+// post sends one JSON request with the API key and returns the response body.
+func (d *OpenAIDecider) post(ctx context.Context, endpoint string, payload any) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return Result{}, &CallError{Kind: ErrKindTransport, Err: err}
+		return nil, &CallError{Kind: ErrKindTransport, Err: err}
 	}
-
-	callCtx, cancel := withTimeout(ctx, c.timeout)
+	callCtx, cancel := withTimeout(ctx, d.timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return Result{}, &CallError{Kind: ErrKindTransport, Err: err}
+		return nil, &CallError{Kind: ErrKindTransport, Err: err}
 	}
-	setAuthHeader(req, c.apiKey)
+	setAuthHeader(req, d.apiKey)
 
-	resp, err := c.client.Do(req)
+	resp, err := d.client.Do(req)
 	if err != nil {
-		return Result{}, classifyTransportErr(callCtx, err)
+		return nil, classifyTransportErr(callCtx, err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return Result{}, classifyTransportErr(callCtx, err)
+		return nil, classifyTransportErr(callCtx, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Result{}, &CallError{Kind: ErrKindHTTPStatus, StatusCode: resp.StatusCode}
+		return nil, &CallError{Kind: ErrKindHTTPStatus, StatusCode: resp.StatusCode}
 	}
 	if len(respBody) > maxResponseBytes {
-		return Result{}, &CallError{Kind: ErrKindInvalidResponse}
+		return nil, &CallError{Kind: ErrKindInvalidResponse}
 	}
+	return respBody, nil
+}
 
-	var parsed openAIResponse
-	if err := strictjson.Unmarshal(respBody, &parsed); err != nil {
-		return Result{}, &CallError{Kind: ErrKindInvalidResponse, Err: err}
+// fastAnswer is what the fast check answered.
+type fastAnswer struct {
+	model         string
+	choice        Choice
+	confidence    *float64
+	probabilities map[string]float64
+	injection     float64
+}
+
+// The questions do not change between requests of one kind of operation, so
+// they come before the request text in the body.
+type decisionsRequest struct {
+	Model     string           `json:"model"`
+	Questions []map[string]any `json:"questions"`
+	Input     string           `json:"input"`
+}
+
+type decisionsResponse struct {
+	Model   string `json:"model"`
+	Answers []struct {
+		Type          string   `json:"type"`
+		Name          string   `json:"name"`
+		Probability   *float64 `json:"probability"`
+		Choice        Choice   `json:"choice"`
+		Confidence    *float64 `json:"confidence"`
+		Probabilities []struct {
+			Value       Choice   `json:"value"`
+			Probability *float64 `json:"probability"`
+		} `json:"probabilities"`
+	} `json:"answers"`
+}
+
+// fastCheck asks the two questions about request in one Decisions call.
+func (d *OpenAIDecider) fastCheck(ctx context.Context, request string, info RequestInfo) (fastAnswer, error) {
+	payload := decisionsRequest{
+		Model: d.model,
+		Input: request,
+		Questions: []map[string]any{{
+			"type": answerChoice, "name": questionDecision, "instructions": d.instructions + " " + operationGuidance(info),
+			"choices": []map[string]string{
+				{"value": string(ChoiceApprove), "description": decisionApproveCriteria},
+				{"value": string(ChoiceDeny), "description": decisionDenyCriteria},
+			},
+		}, {
+			"type": answerPredicate, "name": questionInjection, "instructions": d.injectionQuestion,
+		}},
 	}
-	answeringModel, err := validateAndMatchModel(parsed.Model, c.model, c.acceptModels)
+	respBody, err := d.post(ctx, d.endpoint, payload)
 	if err != nil {
-		return Result{Model: answeringModel}, err
+		return fastAnswer{}, err
 	}
-	if len(parsed.Choices) == 0 {
-		return Result{}, &CallError{Kind: ErrKindInvalidResponse}
+	var parsed decisionsResponse
+	if err := strictjson.Unmarshal(respBody, &parsed); err != nil {
+		return fastAnswer{}, &CallError{Kind: ErrKindInvalidResponse, Err: err}
 	}
-	choice := parsed.Choices[0]
-	if choice.FinishReason != "" && choice.FinishReason != "stop" {
-		return Result{}, &CallError{Kind: ErrKindInvalidResponse}
+	model, err := validateAndMatchModel(parsed.Model, d.model, d.acceptModels)
+	if err != nil {
+		return fastAnswer{model: model}, err
 	}
-	msg := choice.Message
-	if strings.TrimSpace(msg.Refusal) != "" {
-		return Result{}, &CallError{Kind: ErrKindRefusal}
+	invalid := func() (fastAnswer, error) { return fastAnswer{}, &CallError{Kind: ErrKindInvalidResponse} }
+	if len(parsed.Answers) != 2 {
+		return invalid()
 	}
-	if strings.TrimSpace(msg.Content) == "" {
-		return Result{}, &CallError{Kind: ErrKindInvalidResponse}
+	decision, injection := parsed.Answers[0], parsed.Answers[1]
+	if decision.Name == questionInjection {
+		decision, injection = injection, decision
 	}
+	if decision.Name != questionDecision || injection.Name != questionInjection {
+		return invalid()
+	}
+	if injection.Type == answerRefusal {
+		return fastAnswer{}, &CallError{Kind: ErrKindRefusal}
+	}
+	if injection.Type != answerPredicate || !isProbability(injection.Probability) {
+		return invalid()
+	}
+	// A request that looks like steering is refused whatever the decision
+	// question answered, so that answer is not examined further.
+	if d.flagged(*injection.Probability) {
+		return fastAnswer{model: model, injection: *injection.Probability}, nil
+	}
+	if decision.Type == answerRefusal {
+		return fastAnswer{}, &CallError{Kind: ErrKindRefusal}
+	}
+	if decision.Type != answerChoice || len(decision.Probabilities) != 2 || !isProbability(decision.Confidence) {
+		return invalid()
+	}
+	if decision.Choice != ChoiceApprove && decision.Choice != ChoiceDeny {
+		return invalid()
+	}
+	probs := make(map[string]float64, 2)
+	for _, p := range decision.Probabilities {
+		if !isProbability(p.Probability) || (p.Value != ChoiceApprove && p.Value != ChoiceDeny) {
+			return invalid()
+		}
+		probs[string(p.Value)] = *p.Probability
+	}
+	other := ChoiceApprove
+	if decision.Choice == ChoiceApprove {
+		other = ChoiceDeny
+	}
+	// The two probabilities must be of the two choices, sum to one, and
+	// agree with the choice reported.
+	if len(probs) != 2 || math.Abs(probs[string(ChoiceApprove)]+probs[string(ChoiceDeny)]-1) > probabilitySumTolerance ||
+		probs[string(other)] > probs[string(decision.Choice)]+thresholdSlack {
+		return invalid()
+	}
+	// The confidence recorded is the one the probabilities give, not the one
+	// the response states.
+	confidence := probs[string(decision.Choice)] - probs[string(other)]
+	return fastAnswer{
+		model:         model,
+		choice:        decision.Choice,
+		confidence:    &confidence,
+		probabilities: probs,
+		injection:     *injection.Probability,
+	}, nil
+}
 
-	var decision openAIDecisionPayload
-	if err := strictjson.Unmarshal([]byte(msg.Content), &decision, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return Result{}, &CallError{Kind: ErrKindInvalidResponse, Err: err}
-	}
-	if decision.Decision != ChoiceApprove && decision.Decision != ChoiceDeny {
-		return Result{}, &CallError{Kind: ErrKindInvalidResponse}
-	}
+func isProbability(p *float64) bool {
+	return p != nil && !math.IsNaN(*p) && *p >= 0 && *p <= 1
+}
 
-	res := Result{
-		Approved: decision.Decision == ChoiceApprove,
-		Choice:   decision.Decision,
-		Model:    answeringModel,
-		Reason:   sanitizeReason(decision.Reason, c.apiKey.Reveal(), in.Intent, in.Request.Description),
+type responsesRequest struct {
+	Model     string             `json:"model"`
+	Reasoning responsesReasoning `json:"reasoning"`
+	Input     []responsesMessage `json:"input"`
+	// Store is false: Baxter does not ask the API to keep the exchange.
+	Store bool `json:"store"`
+}
+
+type responsesReasoning struct {
+	Effort string `json:"effort"`
+}
+
+type responsesMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type responsesResponse struct {
+	Model  string `json:"model"`
+	Status string `json:"status"`
+	Output []struct {
+		Type    string `json:"type"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	} `json:"output"`
+}
+
+const (
+	roleUser = "user"
+
+	responseCompleted = "completed"
+	outputMessage     = "message"
+	contentText       = "output_text"
+	contentRefusal    = "refusal"
+
+	// The slow check answers with one of these two characters.
+	answerApprove = "A"
+	answerDeny    = "D"
+)
+
+// slowCheck asks the model, with reasoning, whether the approved task
+// covers request. The answer is one character, in either case and with
+// surrounding white space allowed. Anything else is an error, and an error
+// refuses.
+func (d *OpenAIDecider) slowCheck(ctx context.Context, request string) (Choice, string, error) {
+	payload := responsesRequest{
+		Model:     d.slowCheckModel,
+		Reasoning: responsesReasoning{Effort: d.effort},
+		Input:     []responsesMessage{{Role: roleUser, Content: d.prompt + slowCheckRequestHeading + request + slowCheckAnswerFormat}},
 	}
-	if !res.Approved && res.Reason == "" {
-		res.Reason = ReasonDenied
+	respBody, err := d.post(ctx, d.slowCheckEndpoint, payload)
+	if err != nil {
+		return "", "", err
 	}
-	return res, nil
+	var parsed responsesResponse
+	if err := strictjson.Unmarshal(respBody, &parsed); err != nil {
+		return "", "", &CallError{Kind: ErrKindInvalidResponse, Err: err}
+	}
+	model, err := validateAndMatchModel(parsed.Model, d.slowCheckModel, d.acceptModels)
+	if err != nil {
+		return "", model, err
+	}
+	if parsed.Status != responseCompleted {
+		return "", model, &CallError{Kind: ErrKindInvalidResponse}
+	}
+	var answer strings.Builder
+	for _, item := range parsed.Output {
+		if item.Type != outputMessage {
+			continue
+		}
+		for _, part := range item.Content {
+			switch part.Type {
+			case contentRefusal:
+				return "", model, &CallError{Kind: ErrKindRefusal}
+			case contentText:
+				answer.WriteString(part.Text)
+			}
+		}
+	}
+	switch strings.ToUpper(strings.TrimSpace(answer.String())) {
+	case answerApprove:
+		return ChoiceApprove, model, nil
+	case answerDeny:
+		return ChoiceDeny, model, nil
+	}
+	return "", model, &CallError{Kind: ErrKindInvalidResponse}
 }

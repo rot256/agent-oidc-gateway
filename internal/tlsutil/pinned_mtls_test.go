@@ -29,8 +29,8 @@ import (
 
 	"github.com/quic-go/quic-go"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/testfixture/tcptest"
 )
 
 func TestCanonicalizeOriginAndRedaction(t *testing.T) {

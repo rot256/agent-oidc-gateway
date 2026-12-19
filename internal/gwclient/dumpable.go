@@ -3,7 +3,7 @@ package gwclient
 import (
 	"fmt"
 
-	"github.com/rot256/agent-oidc-gateway/internal/procutil"
+	"github.com/zksecurity/baxter/internal/procutil"
 )
 
 var setDumpable = procutil.DisableCoreDumps

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
-	"github.com/rot256/agent-oidc-gateway/internal/localproxy"
+	"github.com/zksecurity/baxter/internal/ghproxy"
+	"github.com/zksecurity/baxter/internal/localproxy"
 )
 
 func TestGitHubProxyEnvironmentPreservesGHSettings(t *testing.T) {

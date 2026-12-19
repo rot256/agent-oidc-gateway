@@ -24,20 +24,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/quictest"
+	"github.com/zksecurity/baxter/internal/testfixture/quictest"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
-	"github.com/rot256/agent-oidc-gateway/internal/github"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/ghproxy"
+	"github.com/zksecurity/baxter/internal/ghproxy/wire"
+	"github.com/zksecurity/baxter/internal/github"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 const proxyFixtureToken = "fixture-github-proxy-credential"
@@ -988,10 +988,8 @@ func newConfiguredProxyGateway(t *testing.T, fake *httptest.Server, opts proxyOp
 		return githubpolicy.RepoIdentity{ID: id, DefaultBranch: "main"}, err
 	})}
 	if d := opts.decider; d != nil {
-		cfg.Deciders = map[string]config.DeciderConfig{
-			"fixture": {Kind: config.DeciderKindJev, Endpoint: d.URL + "/v1/systemone", Model: "jev-latest", APIKey: secret.New("fixture")},
-		}
-		cfg.Access["github-scoped"] = &config.AccessEntry{Auto: true, Decider: "fixture"}
+		cfg.Decider = &config.DeciderConfig{FastCheck: &config.DeciderFastCheck{Endpoint: d.URL + "/v1/decisions", Model: "gpt-6-luna"}, APIKey: secret.New("fixture")}
+		cfg.Access["github-scoped"] = &config.AccessEntry{Auto: true}
 		options = append(options, credservice.WithDeciderHTTPClient(d.Client()))
 	}
 	svc, err := credservice.NewUnlocked(cfg, logger, options...)

@@ -3,7 +3,7 @@ package cloudflare_test
 import (
 	"testing"
 
-	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
+	cffake "github.com/zksecurity/baxter/internal/testfixture/cloudflare"
 )
 
 type fakeCloudflare = cffake.Fake

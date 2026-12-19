@@ -6,11 +6,12 @@ import (
 	"errors"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/agentpki"
 )
 
 // AgentTLSOptions configures the agent-facing QUIC listener.
 type AgentTLSOptions struct {
+	CheckLeaf func(*x509.Certificate) error
 	// ClientCAs returns the current client CA pool. A nil callback or nil
 	// return value is normalized to an empty non-nil *x509.CertPool so Go
 	// never falls back to system roots while locked.
@@ -62,7 +63,14 @@ func buildAgentServerConfig(staticCert *tls.Certificate, reloader *CertReloader,
 				if !directChain {
 					return errors.New("tlsutil: client certificate must chain directly to client CA")
 				}
-				return agentpki.ValidateLeafProfile(cs.PeerCertificates[0])
+				leaf := cs.PeerCertificates[0]
+				if err := agentpki.ValidateLeafProfile(leaf); err != nil {
+					return err
+				}
+				if opts.CheckLeaf != nil {
+					return opts.CheckLeaf(leaf)
+				}
+				return nil
 			},
 		}
 		if staticCert != nil {

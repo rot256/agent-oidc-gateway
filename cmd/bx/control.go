@@ -20,10 +20,10 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
-	"github.com/rot256/agent-oidc-gateway/internal/termtext"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/strictjson"
+	"github.com/zksecurity/baxter/internal/termtext"
 )
 
 const maxRequestJSONFileBytes = 256 << 10

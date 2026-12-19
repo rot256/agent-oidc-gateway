@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/auditlog"
 )
 
 func TestExecAuditCommandMetadata(t *testing.T) {

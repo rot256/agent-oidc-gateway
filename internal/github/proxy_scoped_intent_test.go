@@ -16,18 +16,76 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/ghproxy/wire"
+	"github.com/zksecurity/baxter/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
+
+// decisionsApprove and decisionsDeny are answers of the fake Decisions API.
+// Their confidence, the probability of the choice minus that of the other
+// one, is 0.9: above the decider-min-confidence of the rules in these tests.
+const (
+	decisionsApprove = `{"model":"gpt-6-luna","answers":[{"type":"choice","name":"decision","choice":"approve","confidence":0.9,"probabilities":[{"value":"approve","probability":0.95},{"value":"deny","probability":0.05}]},{"type":"predicate","name":"injection","probability":0.01}]}`
+	decisionsDeny    = `{"model":"gpt-6-luna","answers":[{"type":"choice","name":"decision","choice":"deny","confidence":0.9,"probabilities":[{"value":"approve","probability":0.05},{"value":"deny","probability":0.95}]},{"type":"predicate","name":"injection","probability":0.01}]}`
+)
+
+// decisionRequest is a request to the fake Decisions API, taken apart: the
+// step, the named fields and the effect of the request text Baxter wrote.
+type decisionRequest struct {
+	Operation string
+	Authority string
+	Details   struct {
+		Permission string `json:"permission"`
+		Repository string `json:"repository"`
+		Head       string `json:"head"`
+		Base       string `json:"base"`
+		Workflow   *struct {
+			ID     string            `json:"id"`
+			Ref    string            `json:"ref"`
+			Inputs map[string]string `json:"inputs"`
+		} `json:"workflow"`
+	}
+}
+
+// parseDecisionRequest reads the request text from the body of a Decisions
+// API call. The text has the lines "Approved task", "Step", "Details" and
+// "Effect", and sometimes a "Baxter check" line after them.
+func parseDecisionRequest(body []byte) (decisionRequest, error) {
+	var req decisionRequest
+	var call struct {
+		Input     string            `json:"input"`
+		Questions []json.RawMessage `json:"questions"`
+	}
+	if err := json.Unmarshal(body, &call); err != nil {
+		return req, err
+	}
+	lines := strings.Split(call.Input, "\n")
+	if len(call.Questions) != 2 || len(lines) < 4 || len(lines) > 5 || !strings.HasPrefix(lines[0], "Approved task: ") {
+		return req, fmt.Errorf("unexpected decision request: %s", body)
+	}
+	step, okStep := strings.CutPrefix(lines[1], "Step: ")
+	details, okDetails := strings.CutPrefix(lines[2], "Details: ")
+	effect, okEffect := strings.CutPrefix(lines[3], "Effect: ")
+	if !okStep || !okDetails || !okEffect {
+		return req, fmt.Errorf("unexpected decision request text: %q", call.Input)
+	}
+	var err error
+	if req.Operation, err = strconv.Unquote(step); err != nil {
+		return req, err
+	}
+	if req.Authority, err = strconv.Unquote(effect); err != nil {
+		return req, err
+	}
+	return req, json.Unmarshal([]byte(details), &req.Details)
+}
 
 func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Manager, credservice.Identity, *atomic.Int32) {
 	t.Helper()
@@ -38,60 +96,45 @@ func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Man
 	}
 
 	var deciderCalls atomic.Int32
-	jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		var decision struct {
-			State struct {
-				Request struct {
-					Operation, Permission, Authority string
-					Head, Base                       string
-					Workflow                         *struct {
-						ID, Ref string
-						Inputs  map[string]string
-					}
-				}
-			}
+		req, err := parseDecisionRequest(body)
+		if err != nil || !bytes.Contains(body, []byte("narrowest permission")) {
+			t.Errorf("missing decision instructions: %v", err)
 		}
-		if json.Unmarshal(body, &decision) != nil || !bytes.Contains(body, []byte("narrowest permission")) {
-			t.Error("missing decision instructions")
-		}
-		req := decision.State.Request
 		if req.Operation == "" || req.Authority == "" {
 			t.Errorf("unexpected scope: %+v", req)
 		}
-		if req.Permission == githubpolicy.PermFull {
+		if req.Details.Permission == githubpolicy.PermFull {
 			if req.Operation != "GET api.github.com/user" || req.Authority != githubpolicy.TokenWarning ||
 				bytes.Contains(body, []byte("private-query")) {
 				t.Errorf("unexpected full-access decision: %+v", req)
 			}
 		}
+		workflow := req.Details.Workflow
 		if req.Operation == "workflow.dispatch" {
-			if req.Workflow == nil || req.Workflow.ID != "45" || req.Workflow.Ref != "dev" {
-				t.Errorf("unexpected workflow: %+v", req.Workflow)
+			if workflow == nil || workflow.ID != "45" || workflow.Ref != "dev" {
+				t.Errorf("unexpected workflow: %+v", workflow)
 			}
-		} else if req.Workflow != nil {
+		} else if workflow != nil {
 			t.Error("workflow leaked into unrelated decision")
 		}
 		deciderCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		if req.Operation == "pr.create" && (req.Head != "feat/hmac" || req.Base != "dev") {
-			_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"deny","probabilities":{"approve":0.05,"deny":0.95},"confidence":0.95}},"model":"jev-1.14.0"}`)
+		if req.Operation == "pr.create" && (req.Details.Head != "feat/hmac" || req.Details.Base != "dev") {
+			_, _ = io.WriteString(w, decisionsDeny)
 			return
 		}
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`)
+		_, _ = io.WriteString(w, decisionsApprove)
 	}))
-	t.Cleanup(jevSrv.Close)
+	t.Cleanup(decSrv.Close)
 
 	minConf := 0.85
 	cfg := &config.Config{
 		Instance: "gw1",
-		Deciders: map[string]config.DeciderConfig{
-			"jev-main": {
-				Kind:     config.DeciderKindJev,
-				Endpoint: jevSrv.URL + "/v1/systemone",
-				Model:    "jev-latest",
-				APIKey:   secret.New("jev-key"),
-			},
+		Decider: &config.DeciderConfig{
+			FastCheck: &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+			APIKey:    secret.New("luna-key"),
 		},
 		CredentialGroups: map[string][]string{
 			"auto-issues":   {"github:issues:read acme/widgets", "github:actions:write acme/widgets", "github:pull-requests:write acme/widgets"},
@@ -103,7 +146,6 @@ func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Man
 			"auto-issues": {
 				Principals:        []string{"user:" + liveApprover},
 				Auto:              true,
-				Decider:           "jev-main",
 				AutoMinConfidence: &minConf,
 			},
 			"manual-issues": {
@@ -114,7 +156,6 @@ func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Man
 			"auto-token": {
 				Principals:        []string{"user:" + liveApprover},
 				Auto:              true,
-				Decider:           "jev-main",
 				AutoMinConfidence: &minConf,
 			},
 		},
@@ -129,7 +170,7 @@ func newScopedIntentProxy(t *testing.T, slug string) (*Service, *credservice.Man
 		enrolled.Config(t, cfg, time.Now()),
 		auditlog.New(&bytes.Buffer{}, 50),
 		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
-		credservice.WithDeciderHTTPClient(jevSrv.Client()),
+		credservice.WithDeciderHTTPClient(decSrv.Client()),
 	)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
@@ -382,25 +423,24 @@ func TestScopedProxyCompanionRedactionNeverCallsDecider(t *testing.T) {
 		var mu sync.Mutex
 		asked := map[string]int{}
 		var calls atomic.Int32
-		jevSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body struct {
-				State struct {
-					Request struct{ Target string } `json:"request"`
-				} `json:"state"`
+		decSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			req, err := parseDecisionRequest(body)
+			if err != nil {
+				t.Error(err)
 			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
 			calls.Add(1)
 			mu.Lock()
-			asked[body.State.Request.Target]++
+			asked[req.Details.Repository]++
 			mu.Unlock()
-			choice := "deny"
-			if approveAll || body.State.Request.Target == slug {
-				choice = "approve"
+			answer := decisionsDeny
+			if approveAll || req.Details.Repository == slug {
+				answer = decisionsApprove
 			}
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"answers":{"decision":{"choice":%q,"probabilities":{"approve":0.95,"deny":0.05},"confidence":0.95}},"model":"jev-1.14.0"}`, choice)
+			_, _ = io.WriteString(w, answer)
 		}))
-		t.Cleanup(jevSrv.Close)
+		t.Cleanup(decSrv.Close)
 
 		var clockMu sync.Mutex
 		now := time.Now().UTC().Truncate(time.Second)
@@ -410,14 +450,10 @@ func TestScopedProxyCompanionRedactionNeverCallsDecider(t *testing.T) {
 		minConf := 0.85
 		cfg := &config.Config{
 			Instance: "gw1",
-			Deciders: map[string]config.DeciderConfig{
-				"jev-main": {
-					Kind:              config.DeciderKindJev,
-					Endpoint:          jevSrv.URL + "/v1/systemone",
-					Model:             "jev-latest",
-					APIKey:            secret.New("jev-key"),
-					MaxCallsPerMinute: &maxCalls,
-				},
+			Decider: &config.DeciderConfig{
+				FastCheck:         &config.DeciderFastCheck{Endpoint: decSrv.URL + "/v1/decisions", Model: "gpt-6-luna"},
+				APIKey:            secret.New("luna-key"),
+				MaxCallsPerMinute: &maxCalls,
 			},
 			CredentialGroups: map[string][]string{
 				"auto-issues":   {"github:issues:read acme/*"},
@@ -425,8 +461,8 @@ func TestScopedProxyCompanionRedactionNeverCallsDecider(t *testing.T) {
 			},
 			Access: map[string]*config.AccessEntry{
 				config.BuiltinPermRevoke: {Principals: []string{"user:" + liveApprover}},
-				"auto-issues":            {Principals: []string{"user:" + liveApprover}, Auto: true, Decider: "jev-main", AutoMinConfidence: &minConf},
-				"auto-projects":          {Principals: []string{"user:" + liveApprover}, Auto: true, Decider: "jev-main", AutoMinConfidence: &minConf},
+				"auto-issues":            {Principals: []string{"user:" + liveApprover}, Auto: true, AutoMinConfidence: &minConf},
+				"auto-projects":          {Principals: []string{"user:" + liveApprover}, Auto: true, AutoMinConfidence: &minConf},
 			},
 			Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(10 * time.Minute))}},
 			GitHub:    githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
@@ -436,7 +472,7 @@ func TestScopedProxyCompanionRedactionNeverCallsDecider(t *testing.T) {
 			enrolled.Config(t, cfg, now),
 			auditlog.New(&bytes.Buffer{}, 50),
 			credservice.WithGitHubRepoResolver(githubrepo.Resolve),
-			credservice.WithDeciderHTTPClient(jevSrv.Client()),
+			credservice.WithDeciderHTTPClient(decSrv.Client()),
 			credservice.WithClock(clock),
 		)
 		if err != nil {

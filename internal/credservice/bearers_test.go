@@ -15,17 +15,17 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/bearer"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/bearer"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/enroll"
+	"github.com/zksecurity/baxter/internal/enrollproto"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/secret"
+	cffake "github.com/zksecurity/baxter/internal/testfixture/cloudflare"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
 )
 
 func TestTimingDerivedBearerFixedDeadline(t *testing.T) {
@@ -683,9 +683,17 @@ func TestHetznerUseKeepsOlderIssuingCertificateCeiling(t *testing.T) {
 		peer, identity := enrollTestPeer(t, m)
 		issuingEnd := identity.principal().NotAfter()
 		time.Sleep(time.Until(issuingEnd.Add(-40 * time.Minute)))
-		// Start the authority with the renewed leaf, then issue the bearer
-		// with the still-valid old leaf. The two certificate ceilings differ.
-		renew := httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteRenew, nil)
+		// A bearer issued before rotation retains its original expiry.
+		pair := concPair(t, "hcloud:read", "fixture")
+		res, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{
+			{Permission: pair.Permission, Target: "fixture", Lifetime: "30m"},
+		}})
+		if err != nil || !res.GrantedImmediately {
+			t.Fatalf("grant: %+v, %v", res, err)
+		}
+		b := controlResult[bearerOutput](t, control(m, t.Context(), peer, http.MethodPost, routeBearers,
+			`{"audience":"hetzner/fixture"}`), http.StatusOK)
+		renew := httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteRenew, strings.NewReader(rotationBody(t)))
 		renew.TLS = peer.TLS
 		w := httptest.NewRecorder()
 		m.AgentHandler().ServeHTTP(w, renew)
@@ -706,17 +714,8 @@ func TestHetznerUseKeepsOlderIssuingCertificateCeiling(t *testing.T) {
 		renewedTLS.VerifiedChains = chains
 		renewedPeer.TLS = &renewedTLS
 		renewedIdentity := admitTestPeer(t, m, renewedPeer)
-		pair := concPair(t, "hcloud:read", "fixture")
-		res, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: renewedIdentity, Pairs: []PairInput{
-			{Permission: pair.Permission, Target: "fixture", Lifetime: "30m"},
-		}})
-		if err != nil || !res.GrantedImmediately {
-			t.Fatalf("grant: %+v, %v", res, err)
-		}
-		b := controlResult[bearerOutput](t, control(m, t.Context(), peer, http.MethodPost, routeBearers,
-			`{"audience":"hetzner/fixture"}`), http.StatusOK)
 		time.Sleep(25 * time.Minute)
-		ctx := forwardingContext(bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)), identity)
+		ctx := forwardingContext(bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)), renewedIdentity)
 		live, err := m.AuthorizeHetznerToken(ctx, b.Token, "fixture")
 		if err != nil {
 			t.Fatal(err)

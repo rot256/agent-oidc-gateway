@@ -5,15 +5,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/termtext"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/termtext"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 // PairAdvice says what an agent can do about a pair it lacks.
@@ -22,7 +22,7 @@ type PairAdvice struct {
 	// pair: no rule approves it automatically and no approver may approve it.
 	Refused bool
 	// RequiresIntent is set when the pair is reachable only through an
-	// approvers: auto rule (no standing access, no approval-free rule, no
+	// approvers: decider rule (no standing access, no approval-free rule, no
 	// human approver) and the session has no live approved intent covering it.
 	RequiresIntent bool
 	// MaxRedemptions is the redemption budget to request a raw secret

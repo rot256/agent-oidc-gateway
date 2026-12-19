@@ -3,6 +3,7 @@ package credservice
 import (
 	"context"
 	"crypto/mldsa"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -21,17 +22,17 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/enroll"
+	"github.com/zksecurity/baxter/internal/enrollproto"
+	"github.com/zksecurity/baxter/internal/namestore"
+	"github.com/zksecurity/baxter/internal/secret"
+	cffake "github.com/zksecurity/baxter/internal/testfixture/cloudflare"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 func newTestManager(t testing.TB, cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption) (*Manager, error) {
@@ -191,6 +192,16 @@ func TestConcurrencyResetFencesRequestAfterRepositoryLookup(t *testing.T) {
 	}
 }
 
+func rotationBody(t *testing.T) string {
+	t.Helper()
+	_, csr := enrolled.CSR(t)
+	raw, err := json.Marshal(enrollproto.RenewRequest{CSR: csr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
 func TestRenewalExtendsActiveAuthorityDeadline(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	var elapsed atomic.Int64
@@ -202,7 +213,7 @@ func TestRenewalExtendsActiveAuthorityDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	client, issued := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
+	client, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(client)
 	if err != nil {
 		t.Fatal(err)
@@ -221,18 +232,20 @@ func TestRenewalExtendsActiveAuthorityDeadline(t *testing.T) {
 	}
 
 	elapsed.Store(int64(time.Hour))
-	renew := httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteRenew, nil)
-	renew.TLS = client.TLS
-	out := httptest.NewRecorder()
-	mgr.AgentHandler().ServeHTTP(out, renew)
-	var response enrollproto.RenewResponse
-	if err := json.Unmarshal(out.Body.Bytes(), &response); err != nil || out.Code != http.StatusOK || !response.Renewed || response.PrincipalID != issued.PrincipalID {
-		t.Fatalf("renewal returned %d and %v", out.Code, err)
+	next := stageReplacement(t, mgr, client, identity)
+	current, err := mgr.Admit(next)
+	if err != nil || current.ID() != identity.ID() {
+		t.Fatalf("admit replacement: %v", err)
 	}
-	if old, err := mgr.Admit(client); err != nil || old.ID() != identity.ID() {
-		t.Fatalf("renewal invalidated a still-valid leaf: %v", err)
+	if _, err := mgr.Admit(client); err == nil {
+		t.Fatal("admitted retired connection")
 	}
-
+	if _, err := mgr.Authorize(t.Context(), identity, pair); err == nil {
+		t.Fatal("retired key used cached authority")
+	}
+	if _, err := mgr.Authorize(t.Context(), current, pair); err != nil {
+		t.Fatalf("lost approved access: %v", err)
+	}
 	elapsed.Store(int64(48 * time.Hour))
 	if _, err := mgr.Authorize(t.Context(), identity, pair); err == nil {
 		t.Fatal("expired leaf used the extended slot")
@@ -2035,4 +2048,28 @@ func TestRevokeAllCloseAuditDeliveryAndPostCloseRace(t *testing.T) {
 			t.Fatalf("audit stats after Close = (dropped=%d, writeErrs=%d), want (0, 0)", dropped, writeErrs)
 		}
 	})
+}
+
+func stageReplacement(t *testing.T, mgr *Manager, client *http.Request, identity Identity) *http.Request {
+	t.Helper()
+	renew := httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteRenew, strings.NewReader(rotationBody(t)))
+	renew.TLS = client.TLS
+	out := httptest.NewRecorder()
+	mgr.AgentHandler().ServeHTTP(out, renew)
+	var response enrollproto.RenewResponse
+	if err := json.Unmarshal(out.Body.Bytes(), &response); err != nil || out.Code != http.StatusOK || !response.Renewed || response.PrincipalID != identity.ID() {
+		t.Fatalf("renewal returned %d and %v", out.Code, err)
+	}
+	if old, err := mgr.Admit(client); err != nil || old.ID() != identity.ID() {
+		t.Fatalf("renewal invalidated a still-valid leaf: %v", err)
+	}
+
+	next := client.Clone(t.Context())
+	state := *client.TLS
+	leaf := enrolled.Certificate(t, response.Certificate)
+	state.PeerCertificates = []*x509.Certificate{leaf}
+	state.VerifiedChains = [][]*x509.Certificate{{leaf, client.TLS.VerifiedChains[0][1]}}
+	next.TLS = &state
+
+	return next
 }

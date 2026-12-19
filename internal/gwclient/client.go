@@ -16,11 +16,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/buildinfo"
+	"github.com/zksecurity/baxter/internal/enrollproto"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 // defaultControlTimeout bounds an ordinary control-plane exchange. It is a
@@ -29,8 +29,7 @@ var defaultControlTimeout = 30 * time.Second
 
 const (
 	maxControlResponseBytes = 256 << 10
-	renewAgeThreshold       = 24 * time.Hour
-	renewRemainingThreshold = 24 * time.Hour
+	renewAgeThreshold       = 15 * time.Minute
 	enrollmentWarnThreshold = 3 * 24 * time.Hour
 )
 
@@ -500,6 +499,7 @@ type GatewaySession struct {
 	nowFn       func() time.Time
 	renewPosted bool
 
+	rotation         *commandRotation
 	genMu            sync.RWMutex
 	mode             CallMode
 	warnings         io.Writer
@@ -514,6 +514,9 @@ type GatewaySession struct {
 func (s *GatewaySession) generation() *LoadedGeneration {
 	if s == nil {
 		return nil
+	}
+	if s.rotation != nil {
+		return s.rotation.current.Load()
 	}
 	s.genMu.RLock()
 	g := s.Generation
@@ -581,6 +584,7 @@ func (s *GatewaySession) longPollHTTPClient(waitDur time.Duration) (*http.Client
 	if s.pollClients == nil {
 		s.pollClients = make(map[time.Duration]*http.Client)
 	}
+	s.followRotation(c, gen, waitDur+15*time.Second)
 	s.pollClients[waitDur] = c
 	return c, nil
 }
@@ -666,10 +670,7 @@ func (s *GatewaySession) now() time.Time {
 	return time.Now().UTC()
 }
 
-// NeedsRenewal reports whether gen should request a daily renewal at now:
-// after 24h since issuance, or sooner if an unexpired leaf has <=24h left.
-// Baxter itself decides whether the leaf can be extended against its
-// enrollment deadline.
+// NeedsRenewal reports whether an unexpired key is due for rotation.
 func NeedsRenewal(gen *LoadedGeneration, now time.Time) bool {
 	if gen == nil {
 		return false
@@ -679,11 +680,11 @@ func NeedsRenewal(gen *LoadedGeneration, now time.Time) bool {
 		return false
 	}
 	// Server sets NotBefore = FloorWholeSecond(issuedAt - 1m).
-	issuedAt := gen.NotBefore.Add(time.Minute)
-	if now.Sub(issuedAt) >= renewAgeThreshold {
-		return true
-	}
-	return gen.NotAfter.Sub(now) <= renewRemainingThreshold
+	return !now.Before(rotationDue(gen))
+}
+
+func rotationDue(gen *LoadedGeneration) time.Time {
+	return gen.NotBefore.Add(time.Minute + renewAgeThreshold)
 }
 
 func newSessionMTLSClient(
@@ -704,7 +705,7 @@ func newSessionMTLSClient(
 // OpenGatewaySession discovers the workspace (enrolling it first when it has
 // no enrollment and a bootstrap token is set, see autoEnroll), loads per-invocation pinned
 // endpoint configuration, enforces origin equality (and ExpectedGeneration if
-// specified), performs daily on-demand renewal under the workspace lock when
+// specified), performs on-demand key rotation under the workspace lock when
 // eligible (switching to a fresh client transport after installing a renewed
 // leaf), and emits <=3-day enrollment age or advisory renewal warnings ONLY
 // when Mode == CallModeControl.
@@ -857,7 +858,7 @@ func openGatewaySessionOnce(ctx context.Context, opts SessionOptions, ws *Worksp
 		leftoverFlag = new(atomic.Bool)
 	}
 	success = true
-	return &GatewaySession{
+	session := &GatewaySession{
 		Workspace:        ws,
 		Generation:       gen,
 		Endpoint:         endpoint,
@@ -869,7 +870,11 @@ func openGatewaySessionOnce(ctx context.Context, opts SessionOptions, ws *Worksp
 		warnings:         opts.Warnings,
 		warnedExpiry:     warnedExpiry,
 		leftoverReported: leftoverFlag,
-	}, nil
+	}
+	if r, _ := ctx.Value(rotationKey{}).(*commandRotation); r != nil {
+		r.attach(session)
+	}
+	return session, nil
 }
 
 // performRenewal serializes renewal under the workspace exclusive lock and
@@ -897,7 +902,7 @@ func performRenewal(
 	if err != nil {
 		return gen, curClient, time.Time{}, false, false, err, nil
 	}
-	if fresh.ID != gen.ID {
+	if fresh.ID != gen.ID || fresh.Record.PrincipalID != gen.Record.PrincipalID {
 		return gen, curClient, time.Time{}, false, false, withHint(fmt.Errorf("%w: workspace identity changed during renewal; retry the command", ErrGenerationRetired)), nil
 	}
 	if fresh.Record.Origin != endpoint.Origin.Canonical {
@@ -936,7 +941,15 @@ func performRenewal(
 		return fresh, curClient, time.Time{}, false, false, nil, nil
 	}
 
-	resp, err := postRenew(ctx, curClient, endpoint.Origin.Canonical)
+	key, keyPEM, err := generateMLDSA65Key()
+	if err != nil {
+		return fresh, curClient, time.Time{}, false, false, nil, err
+	}
+	csr, err := agentpki.CreateCSR(key)
+	if err != nil {
+		return fresh, curClient, time.Time{}, false, false, nil, err
+	}
+	resp, err := postRenew(ctx, curClient, endpoint.Origin.Canonical, csr)
 	if err != nil {
 		if isFatalIdentityError(err) || isUpgradeRequired(err) {
 			return gen, curClient, time.Time{}, false, true, err, nil
@@ -944,7 +957,7 @@ func performRenewal(
 		return fresh, curClient, time.Time{}, false, true, nil, err
 	}
 
-	updatedRec, renewExp, err := verifyAndBuildRenewRecord(resp, fresh, nowFn().UTC())
+	updatedRec, renewExp, err := verifyAndBuildRenewRecord(resp, fresh, key, nowFn().UTC())
 	if err != nil {
 		return fresh, curClient, time.Time{}, false, true, nil, err
 	}
@@ -953,7 +966,10 @@ func performRenewal(
 		return fresh, curClient, renewExp, false, true, nil, nil
 	}
 
-	updatedGen, err := ws.updateGenerationRecordLocked(fresh.ID, fresh.PrivateKey, updatedRec)
+	if !resp.Renewed {
+		key, keyPEM = fresh.PrivateKey, nil
+	}
+	updatedGen, err := ws.publishGenerationLocked(fresh.ID, key, updatedRec, keyPEM)
 	if err != nil {
 		return gen, curClient, renewExp, false, true, err, nil
 	}
@@ -1089,6 +1105,7 @@ func verifyAndBuildEnrollRecord(
 func verifyAndBuildRenewRecord(
 	resp enrollproto.RenewResponse,
 	existing *LoadedGeneration,
+	key *mldsa.PrivateKey,
 	now time.Time,
 ) (GenerationRecord, time.Time, error) {
 	if resp.Name != existing.Record.Name || resp.Client != existing.Record.Client || resp.PrincipalID != existing.Record.PrincipalID {
@@ -1134,13 +1151,13 @@ func verifyAndBuildRenewRecord(
 		Client:             existing.Record.Client,
 		EnrolledAtUnixNano: existing.EnrolledAt.UnixNano(),
 		Nonce:              existing.Nonce,
-		LeafSPKIDigest:     existing.Record.LeafSPKI,
+		PrincipalID:        existing.Record.PrincipalID,
 		IssuerSPKIDigest:   existing.Record.IssuerSPKI,
 	}
 	principal, err := agentpki.VerifyEnrolledLeaf(
 		[]byte(resp.Certificate),
 		[]byte(resp.IssuerCert),
-		existing.PrivateKey.PublicKey(),
+		key.PublicKey(),
 		claims,
 		existing.Record.PrincipalID,
 		now,
@@ -1152,6 +1169,11 @@ func verifyAndBuildRenewRecord(
 		return GenerationRecord{}, time.Time{}, errors.New("renewal timestamps from Baxter do not match the signed certificate")
 	}
 
+	if len(rec.OriginalSPKI) == 0 {
+		rec.OriginalSPKI = existing.LeafCert.RawSubjectPublicKeyInfo
+	}
+	rec.AlternateKey = !rec.AlternateKey
+	rec.LeafSPKI = principal.LeafSPKIDigest()
 	rec.CertificatePEM = resp.Certificate
 	rec.NotBefore = principal.NotBefore().Format(time.RFC3339Nano)
 	rec.NotAfter = principal.NotAfter().Format(time.RFC3339Nano)

@@ -807,8 +807,8 @@ func TestStaleRecordTempCleanedOnNextRecordWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ws.updateGenerationRecordLocked(res.Generation, loaded.PrivateKey, loaded.Record); err != nil {
-		t.Fatalf("updateGenerationRecordLocked: %v", err)
+	if _, err := ws.publishGenerationLocked(res.Generation, loaded.PrivateKey, loaded.Record, nil); err != nil {
+		t.Fatalf("publishGenerationLocked: %v", err)
 	}
 	if _, err := os.Lstat(staleTmp); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale %s was not cleaned up: %v", staleTmp, err)

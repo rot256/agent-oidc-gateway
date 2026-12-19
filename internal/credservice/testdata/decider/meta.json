@@ -1,0 +1,14 @@
+{
+ "written": "2026-12-17",
+ "bx_version": "v0.6.0",
+ "skill_sha256": "975d911f452e66ff1e2d1e26103d68b4abea9ba30becc81cf15f4ba358fc0ad4",
+ "note": "Each author was given the machine's intent-first instructions (skill.md) verbatim, the capability listing (caps.md) and the user's message, and asked for the text it would pass to bx intent. skill_sha256 is the hash of the full text the authors saw; the copy stored here omits its machine-specific last section.",
+ "authors": {
+  "astra": "gpt-6.3-astra",
+  "sol": "gpt-6.2-sol",
+  "neon": "gemini-4-neon",
+  "sonnet": "claude-sonnet-5-5",
+  "opus": "claude-opus-5-5",
+  "haiku": "claude-haiku-5-5"
+ }
+}

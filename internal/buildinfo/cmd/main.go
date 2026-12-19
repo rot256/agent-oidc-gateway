@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
+	"github.com/zksecurity/baxter/internal/buildinfo"
 )
 
 func main() {

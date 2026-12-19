@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	stdlog "log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,20 +23,20 @@ import (
 
 	"github.com/quic-go/quic-go"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agenthttp"
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
-	"github.com/rot256/agent-oidc-gateway/internal/github"
-	"github.com/rot256/agent-oidc-gateway/internal/idp"
-	"github.com/rot256/agent-oidc-gateway/internal/procutil"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
-	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/zksecurity/baxter/internal/agenthttp"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/buildinfo"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/gitgw"
+	"github.com/zksecurity/baxter/internal/github"
+	"github.com/zksecurity/baxter/internal/idp"
+	"github.com/zksecurity/baxter/internal/procutil"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/sshgw"
+	"github.com/zksecurity/baxter/internal/statuspage"
+	"github.com/zksecurity/baxter/internal/tlsutil"
 )
 
 const (
@@ -255,6 +256,7 @@ func main() {
 
 	var (
 		showVersion    = flag.Bool("version", false, "print Baxter version and exit")
+		verbose        = flag.Bool("verbose", false, "also log debug entries: request details and answers for every automatic decision")
 		configPath     = flag.String("config", "", "path to SOPS-encrypted Baxter YAML config (required)")
 		allowedTypes   = flag.String("allowed-key-types", "age", "comma-separated allowed SOPS key types")
 		allowedRecips  = flag.String("allowed-recipients", "", "comma-separated allowed SOPS recipients (required)")
@@ -300,7 +302,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	log := auditlog.New(os.Stderr, 200)
+	logLevel := slog.LevelInfo
+	if *verbose {
+		logLevel = slog.LevelDebug
+	}
+	log := auditlog.New(os.Stderr, 200, auditlog.WithLevel(logLevel))
 
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:                  rawYAML,

@@ -17,8 +17,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 // ID returns a stable, positive ID per fixture repository, the same for

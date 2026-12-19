@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/bearer"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/bearer"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 // CatalogSecrets builds the grantval.Catalog Secrets entry: secret name -> set

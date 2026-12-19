@@ -3,7 +3,7 @@ package secretpolicy
 import (
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
 )
 
 // DestinationRule holds the parsed patterns of a `token:use [target]`

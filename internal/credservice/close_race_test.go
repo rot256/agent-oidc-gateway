@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
 )
 
 // Shutdown tests: Close with parked waiters, armed timers and live grants,

@@ -12,16 +12,78 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
 )
+
+// decisionsApproveJSON is an approval as the Decisions API answers it. The
+// confidence is the probability of "approve" minus the probability of "deny".
+func decisionsApproveJSON(confidence float64) string {
+	number := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	return `{"model":"gpt-6-luna","answers":[{"type":"choice","name":"decision","choice":"approve","confidence":` + number(confidence) +
+		`,"probabilities":[{"value":"approve","probability":` + number((1+confidence)/2) +
+		`},{"value":"deny","probability":` + number((1-confidence)/2) +
+		`}]},{"type":"predicate","name":"injection","probability":0.01}]}`
+}
+
+// decisionRequest is a request to a fake Decisions API, taken apart: the
+// lines of the request text Baxter wrote.
+type decisionRequest struct {
+	// Intent, Operation and Authority are the "Approved task", "Step" and
+	// "Effect" lines.
+	Intent, Operation, Authority string
+	// Details holds the named fields of the "Details" line.
+	Details map[string]any
+}
+
+// parseDecisionRequest reads the request text from the body of a Decisions
+// API call. It rejects a body with anything besides the model, the two
+// questions and the request text.
+func parseDecisionRequest(body []byte) (decisionRequest, error) {
+	var req decisionRequest
+	var call map[string]json.RawMessage
+	if err := json.Unmarshal(body, &call); err != nil {
+		return req, err
+	}
+	var input string
+	var questions []json.RawMessage
+	if len(call) != 3 || call["model"] == nil || json.Unmarshal(call["input"], &input) != nil || json.Unmarshal(call["questions"], &questions) != nil || len(questions) != 2 {
+		return req, fmt.Errorf("decision request is not a model, an input text and two questions: %s", body)
+	}
+	lines := strings.Split(input, "\n")
+	if len(lines) != 4 && len(lines) != 5 {
+		return req, fmt.Errorf("decision request text has %d lines: %q", len(lines), input)
+	}
+	if len(lines) == 5 && !strings.HasPrefix(lines[4], "Baxter check: ") {
+		return req, fmt.Errorf("unexpected last line of the decision request text: %q", lines[4])
+	}
+	task, okTask := strings.CutPrefix(lines[0], "Approved task: ")
+	step, okStep := strings.CutPrefix(lines[1], "Step: ")
+	details, okDetails := strings.CutPrefix(lines[2], "Details: ")
+	effect, okEffect := strings.CutPrefix(lines[3], "Effect: ")
+	if !okTask || !okStep || !okDetails || !okEffect {
+		return req, fmt.Errorf("unexpected decision request text: %q", input)
+	}
+	var err error
+	if req.Intent, err = strconv.Unquote(task); err != nil {
+		return req, err
+	}
+	if req.Operation, err = strconv.Unquote(step); err != nil {
+		return req, err
+	}
+	if req.Authority, err = strconv.Unquote(effect); err != nil {
+		return req, err
+	}
+	return req, json.Unmarshal([]byte(details), &req.Details)
+}
 
 func TestIntegrationIntentAutoDecisionWorkflow(t *testing.T) {
 	root := t.TempDir()
@@ -35,27 +97,27 @@ func TestIntegrationIntentAutoDecisionWorkflow(t *testing.T) {
 	gwBin := buildRunGW(t, root)
 	gatewayBin := buildGatewayBinary(t)
 
-	// Fake Jev server fronted by our e2e TLS proxy (trusted via SSL_CERT_FILE).
-	var jevCalls atomic.Int32
+	// Fake decider fronted by our e2e TLS proxy (trusted via SSL_CERT_FILE).
+	var deciderCalls atomic.Int32
 	var gotAuth atomic.Value
-	fakeJevBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fakeDeciderBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth.Store(r.Header.Get("Authorization"))
 		body, _ := io.ReadAll(r.Body)
-		var req map[string]any
-		if err := json.Unmarshal(body, &req); err != nil {
-			http.Error(w, "bad json", http.StatusBadRequest)
+		req, err := parseDecisionRequest(body)
+		if err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if _, ok := req["state"]; !ok {
-			http.Error(w, "missing state", http.StatusBadRequest)
+		if r.URL.Path != "/v1/decisions" || req.Intent != "Review service endpoints for release check" {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
-		jevCalls.Add(1)
+		deciderCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.94,"deny":0.06},"confidence":0.94}},"model":"jev-1.14.0"}`)
+		_, _ = io.WriteString(w, decisionsApproveJSON(0.94))
 	}))
-	defer fakeJevBackend.Close()
-	jevEndpoint := startTLSProxy(t, pki, "127.0.0.1:0", fakeJevBackend.URL) + "/v1/systemone"
+	defer fakeDeciderBackend.Close()
+	deciderEndpoint := startTLSProxy(t, pki, "127.0.0.1:0", fakeDeciderBackend.URL) + "/v1/decisions"
 
 	ca := enrolled.Namespace(t, time.Now())
 	ca.MaxIdentityAge = config.Duration(30 * 24 * time.Hour)
@@ -65,18 +127,17 @@ func TestIntegrationIntentAutoDecisionWorkflow(t *testing.T) {
 	recipient := identity.Recipient().String()
 
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "", ca, enrolled.Token, "")
-	deciderYAML := fmt.Sprintf(`deciders:
-  jev-e2e:
-    kind: jev
+	deciderYAML := fmt.Sprintf(`decider:
+  fast-check:
     endpoint: %q
-    model: jev-latest
-    api-key: e2e-jev-secret
+    model: gpt-6-luna
+  api-key: e2e-luna-secret
 access:
-`, jevEndpoint)
+`, deciderEndpoint)
 	plain = strings.Replace(plain, "access:\n", deciderYAML, 1)
 	plain = strings.Replace(plain,
 		`  review-access: ["idp:ops"]`,
-		`  review-access: {approvers: ["idp:ops", "auto"], decider: jev-e2e, auto-min-confidence: 0.85}`,
+		`  review-access: {approvers: ["idp:ops", "decider"], decider-min-confidence: 0.85}`,
 		1,
 	)
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
@@ -156,19 +217,19 @@ access:
 		}
 	}
 	use()
-	if got := jevCalls.Load(); got != 1 {
-		t.Fatalf("fake Jev call count = %d, want 1", got)
+	if got := deciderCalls.Load(); got != 1 {
+		t.Fatalf("fake decider call count = %d, want 1", got)
 	}
-	if authHeader, _ := gotAuth.Load().(string); authHeader != "Bearer e2e-jev-secret" {
-		t.Fatalf("fake Jev Authorization = %q, want Bearer e2e-jev-secret", authHeader)
+	if authHeader, _ := gotAuth.Load().(string); authHeader != "Bearer e2e-luna-secret" {
+		t.Fatalf("fake decider Authorization = %q, want Bearer e2e-luna-secret", authHeader)
 	}
 
-	// 4. Release grant and re-request -> cache hit (fake Jev NOT called again).
+	// 4. Release grant and re-request -> cache hit (fake decider NOT called again).
 	if rmRes := runGW(nil, "rm", "token:use=review@https://review.example.com"); rmRes.code != 0 {
 		t.Fatalf("bx rm: %+v", rmRes)
 	}
 	use()
-	if got := jevCalls.Load(); got != 1 {
+	if got := deciderCalls.Load(); got != 1 {
 		t.Fatalf("expected decision cache hit (calls=1), got %d", got)
 	}
 
@@ -232,7 +293,7 @@ access:
 }
 
 // TestIntegrationIntentAutoDecisionSigning verifies end-to-end that `bx git commit -S`
-// and `bx git tag -s` with `user.signingKey = bx:baxter` and `approvers: auto`-only
+// and `bx git tag -s` with `user.signingKey = bx:baxter` and `approvers: decider`-only
 // sign:commit / sign:tag rules fail closed with an intent hint before an intent is
 // approved, and automatically decide and sign without a prior `bx add` once an
 // intent is approved.
@@ -252,20 +313,20 @@ func TestIntegrationIntentAutoDecisionSigning(t *testing.T) {
 	gwBin := buildRunGW(t, root)
 	gatewayBin := buildGatewayBinary(t)
 
-	var jevCalls atomic.Int32
-	fakeJevBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var deciderCalls atomic.Int32
+	fakeDeciderBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var req map[string]any
 		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
-		jevCalls.Add(1)
+		deciderCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.96,"deny":0.04},"confidence":0.96}},"model":"jev-1.14.0"}`)
+		_, _ = io.WriteString(w, decisionsApproveJSON(0.96))
 	}))
-	defer fakeJevBackend.Close()
-	jevEndpoint := startTLSProxy(t, pki, "127.0.0.1:0", fakeJevBackend.URL) + "/v1/systemone"
+	defer fakeDeciderBackend.Close()
+	deciderEndpoint := startTLSProxy(t, pki, "127.0.0.1:0", fakeDeciderBackend.URL) + "/v1/decisions"
 
 	ca := enrolled.Namespace(t, time.Now())
 	ca.MaxIdentityAge = config.Duration(30 * 24 * time.Hour)
@@ -304,12 +365,11 @@ idp:
   groups-scope: groups
   username-claim: preferred_username
   username-claim-unique: true
-deciders:
-  jev-e2e:
-    kind: jev
+decider:
+  fast-check:
     endpoint: %q
-    model: jev-latest
-    api-key: e2e-jev-secret
+    model: gpt-6-luna
+  api-key: e2e-luna-secret
 credential-groups:
   auto-sign:
     - "sign:commit"
@@ -318,9 +378,8 @@ access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
   auto-sign:
-    approvers: auto
-    decider: jev-e2e
-    auto-min-confidence: 0.85
+    approvers: decider
+    decider-min-confidence: 0.85
 # baxter-bootstrap
 unlock: ["idp:ops"]
 clients:
@@ -332,7 +391,7 @@ clients:
 		signKey.privPEM,
 		f.githubOrigin, makeSSHKeyPair(t).privPEM,
 		issuer,
-		jevEndpoint,
+		deciderEndpoint,
 		config.HashClientToken(enrolled.Token)) + enrolled.YAML(ca)
 
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
@@ -385,11 +444,11 @@ clients:
 	if !strings.Contains(preCommit.err, "missing sign:commit grant") || !strings.Contains(preCommit.err, "bx intent") {
 		t.Fatalf("pre-intent sign stderr = %q, want missing sign:commit + bx intent hint", preCommit.err)
 	}
-	if jevCalls.Load() != 0 {
-		t.Fatalf("jevCalls before intent = %d, want 0", jevCalls.Load())
+	if deciderCalls.Load() != 0 {
+		t.Fatalf("deciderCalls before intent = %d, want 0", deciderCalls.Load())
 	}
 
-	// 2. Submit and approve an intent (idp:ops holds gateway:revoke, activating approvers: auto-only).
+	// 2. Submit and approve an intent (idp:ops holds gateway:revoke, activating approvers: decider-only).
 	intentRes := runGW(wsDir, nil, "intent", "--lifetime", "2h", "Sign release commit and tag")
 	if intentRes.code != 10 {
 		t.Fatalf("bx intent: %+v", intentRes)
@@ -412,8 +471,8 @@ clients:
 	if commitRes.code != 0 {
 		t.Fatalf("bx git commit -S under intent failed: %+v", commitRes)
 	}
-	if jevCalls.Load() != 1 {
-		t.Fatalf("jevCalls after first commit = %d, want 1", jevCalls.Load())
+	if deciderCalls.Load() != 1 {
+		t.Fatalf("deciderCalls after first commit = %d, want 1", deciderCalls.Load())
 	}
 	if verify := runCommand(t, repoDir, env, "git", "verify-commit", "HEAD"); verify.code != 0 {
 		t.Fatalf("git verify-commit HEAD: %+v", verify)
@@ -424,8 +483,8 @@ clients:
 	if commitRes2.code != 0 {
 		t.Fatalf("second bx git commit -S failed: %+v", commitRes2)
 	}
-	if jevCalls.Load() != 1 {
-		t.Fatalf("jevCalls after second commit = %d, want 1 (grant reused)", jevCalls.Load())
+	if deciderCalls.Load() != 1 {
+		t.Fatalf("deciderCalls after second commit = %d, want 1 (grant reused)", deciderCalls.Load())
 	}
 
 	// 5. Direct `bx git tag -s` (no prior `bx add sign:tag`) also succeeds via implicit auto-decide!
@@ -433,8 +492,8 @@ clients:
 	if tagRes.code != 0 {
 		t.Fatalf("bx git tag -s under intent failed: %+v", tagRes)
 	}
-	if jevCalls.Load() != 2 {
-		t.Fatalf("jevCalls after tag = %d, want 2", jevCalls.Load())
+	if deciderCalls.Load() != 2 {
+		t.Fatalf("deciderCalls after tag = %d, want 2", deciderCalls.Load())
 	}
 	if verify := runCommand(t, repoDir, env, "git", "verify-tag", "v0.4.0-test"); verify.code != 0 {
 		t.Fatalf("git verify-tag: %+v", verify)
@@ -457,24 +516,24 @@ func TestIntegrationIntentAutoDecisionStoredSecret(t *testing.T) {
 	gatewayBin := buildGatewayBinary(t)
 
 	var (
-		jevMu     sync.Mutex
-		jevBodies [][]byte
+		deciderMu     sync.Mutex
+		deciderBodies [][]byte
 	)
-	fakeJevBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fakeDeciderBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var req map[string]any
 		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
-		jevMu.Lock()
-		jevBodies = append(jevBodies, append([]byte(nil), body...))
-		jevMu.Unlock()
+		deciderMu.Lock()
+		deciderBodies = append(deciderBodies, append([]byte(nil), body...))
+		deciderMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"answers":{"decision":{"choice":"approve","probabilities":{"approve":0.96,"deny":0.04},"confidence":0.96}},"model":"jev-1.14.0"}`)
+		_, _ = io.WriteString(w, decisionsApproveJSON(0.96))
 	}))
-	defer fakeJevBackend.Close()
-	jevEndpoint := startTLSProxy(t, pki, "127.0.0.1:0", fakeJevBackend.URL) + "/v1/systemone"
+	defer fakeDeciderBackend.Close()
+	deciderEndpoint := startTLSProxy(t, pki, "127.0.0.1:0", fakeDeciderBackend.URL) + "/v1/decisions"
 
 	ca := enrolled.Namespace(t, time.Now())
 	ca.MaxIdentityAge = config.Duration(30 * 24 * time.Hour)
@@ -507,12 +566,11 @@ idp:
   groups-scope: groups
   username-claim: preferred_username
   username-claim-unique: true
-deciders:
-  jev-e2e:
-    kind: jev
+decider:
+  fast-check:
     endpoint: %q
-    model: jev-latest
-    api-key: e2e-jev-secret
+    model: gpt-6-luna
+  api-key: e2e-luna-secret
 credential-groups:
   auto-stored:
     - "token:redeem"
@@ -521,9 +579,8 @@ access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
   auto-stored:
-    approvers: ["idp:ops", "auto"]
-    decider: jev-e2e
-    auto-min-confidence: 0.85
+    approvers: ["idp:ops", "decider"]
+    decider-min-confidence: 0.85
 # baxter-bootstrap
 unlock: ["idp:ops"]
 clients:
@@ -535,7 +592,7 @@ clients:
 		f.githubOrigin,
 		ghSSHKey.privPEM,
 		issuer,
-		jevEndpoint,
+		deciderEndpoint,
 		config.HashClientToken(enrolled.Token)) + enrolled.YAML(ca)
 	plain += "\ntokenize:\n  encryption-key: " + enrolled.TokenizeKey.Reveal() + "\n"
 
@@ -603,11 +660,11 @@ clients:
 	if pre.code != 4 {
 		t.Fatalf("pre-intent bx run code = %d, want 4; %+v", pre.code, pre)
 	}
-	jevMu.Lock()
-	if len(jevBodies) != 0 {
-		t.Fatalf("expected 0 jev calls before intent, got %d", len(jevBodies))
+	deciderMu.Lock()
+	if len(deciderBodies) != 0 {
+		t.Fatalf("expected 0 decider calls before intent, got %d", len(deciderBodies))
 	}
-	jevMu.Unlock()
+	deciderMu.Unlock()
 
 	// Agent B submits and gets an intent approved.
 	intentRes := runB("", nil, "intent", "--lifetime", "2h", "Verify staging API token and clean up temporary secret")
@@ -637,12 +694,12 @@ clients:
 	mixedIntentID := extractCLIField(t, mixedRes.out, "intent_id: ")
 	mixedReqID := extractCLIField(t, mixedRes.out, "request_id: ")
 	mixedApproveURL := extractCLIField(t, mixedRes.out, "approval_url: ")
-	// Verify auto-decidable pair in the mixed request was NOT auto-decided (0 Jev calls).
-	jevMu.Lock()
-	if len(jevBodies) != 0 {
-		t.Fatalf("expected 0 jev calls for mixed request with pending intent, got %d", len(jevBodies))
+	// Verify auto-decidable pair in the mixed request was NOT auto-decided (0 decider calls).
+	deciderMu.Lock()
+	if len(deciderBodies) != 0 {
+		t.Fatalf("expected 0 decider calls for mixed request with pending intent, got %d", len(deciderBodies))
 	}
-	jevMu.Unlock()
+	deciderMu.Unlock()
 	mixedGetReq, _ := http.NewRequest(http.MethodGet, mixedApproveURL, nil)
 	mixedGetResp, err := ui.Do(mixedGetReq)
 	if err != nil {
@@ -685,34 +742,34 @@ clients:
 		t.Fatalf("implicit bx tokenize --delete: %+v", del2)
 	}
 
-	// Verify all 3 Jev payloads had description and omitted target/stored ref.
-	jevMu.Lock()
-	bodies := append([][]byte(nil), jevBodies...)
-	jevMu.Unlock()
+	// Verify all 3 decider requests had the description and omitted target and stored ref.
+	deciderMu.Lock()
+	bodies := append([][]byte(nil), deciderBodies...)
+	deciderMu.Unlock()
 	if len(bodies) != 3 {
-		t.Fatalf("jev call count = %d, want 3", len(bodies))
+		t.Fatalf("decider call count = %d, want 3", len(bodies))
 	}
 	wantPerms := []string{"token:redeem", "token:redeem", "token:delete"}
 	wantDescs := []string{desc1, desc2, desc2}
 	for i, b := range bodies {
-		var env struct {
-			State struct {
-				Request map[string]any `json:"request"`
-			} `json:"state"`
+		req, err := parseDecisionRequest(b)
+		if err != nil {
+			t.Fatalf("decider request %d: %v", i, err)
 		}
-		if err := json.Unmarshal(b, &env); err != nil {
-			t.Fatalf("unmarshal jev body %d: %v", i, err)
+		if req.Intent != "Verify staging API token and clean up temporary secret" {
+			t.Errorf("call %d approved task = %q", i, req.Intent)
 		}
-		if env.State.Request["permission"] != wantPerms[i] {
-			t.Errorf("call %d permission = %v, want %q", i, env.State.Request["permission"], wantPerms[i])
+		if req.Details["permission"] != wantPerms[i] {
+			t.Errorf("call %d permission = %v, want %q", i, req.Details["permission"], wantPerms[i])
 		}
-		if env.State.Request["description"] != wantDescs[i] {
-			t.Errorf("call %d description = %v, want %q", i, env.State.Request["description"], wantDescs[i])
+		// The description is marked as written by the agent that stored the secret.
+		if req.Details["agent_description"] != wantDescs[i] {
+			t.Errorf("call %d agent_description = %v, want %q", i, req.Details["agent_description"], wantDescs[i])
 		}
-		for _, forbidden := range []string{"target", "ref", "stored_by", "description_source", "credential"} {
-			if _, exists := env.State.Request[forbidden]; exists {
-				t.Errorf("call %d must not include %q: %+v", i, forbidden, env.State.Request)
-			}
+		// Exactly the permission, the description and the agent: no target,
+		// ref, storing agent or credential.
+		if _, hasAgent := req.Details["agent_id"]; len(req.Details) != 3 || !hasAgent {
+			t.Errorf("call %d details = %+v, want only permission, agent_description and agent_id", i, req.Details)
 		}
 		if strings.Contains(string(b), id1) || strings.Contains(string(b), id2) {
 			t.Errorf("call %d leaked stored secret id into decider payload: %s", i, string(b))

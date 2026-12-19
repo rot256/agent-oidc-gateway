@@ -21,22 +21,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/idp"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/idp"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/testfixture/githubrepo"
+	"github.com/zksecurity/baxter/internal/testfixture/statusform"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 type stubUIAuth struct {
@@ -361,8 +361,9 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		t.Errorf("approve page must not contain inline styles")
 	}
 	wantScript := `<script defer src="` + countdownAssetURL + `"></script>`
-	if strings.Count(apHTML, "<script") != 1 || !strings.Contains(apHTML, wantScript) {
-		t.Errorf("approve page must load only the deferred countdown script, no inline scripts")
+	renameScript := `<script defer src="/static/rename.js?v=` + assetVersion(renameJS) + `"></script>`
+	if strings.Count(strings.Replace(apHTML, renameScript, "", 1), "<script") != 1 || !strings.Contains(apHTML, wantScript) {
+		t.Errorf("approve page must load only deferred countdown and rename scripts")
 	}
 	for _, want := range []string{"<h1>Access Request</h1>", "acme/infra", ownBranch, "api.openai.com", ">Approve</button>", ">Decline</button>"} {
 		if !strings.Contains(apHTML, want) {
@@ -378,6 +379,9 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	resp, doneHTML := doPost("/approve/"+res.RequestID+"/continue", approval, ts.URL)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(doneHTML, `<h1>Access Approved</h1>`) {
 		t.Fatalf("continue failed: status=%d body=%s", resp.StatusCode, doneHTML)
+	}
+	if strings.Contains(doneHTML, "These grants are active.") || strings.Contains(doneHTML, "Grants were created for the permissions below.") {
+		t.Error("approval confirmation repeats the grant status")
 	}
 
 	// 5. Old /callback route is gone (404 when authenticated).
@@ -2406,21 +2410,6 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 		}
 		return rec.Body.String()
 	}
-	extractPrincipalID := func(body string) string {
-		t.Helper()
-		const marker = `name="principal_id" value="`
-		idx := strings.Index(body, marker)
-		if idx < 0 {
-			t.Fatalf("missing principal_id input in page:\n%s", body)
-		}
-		rest := body[idx+len(marker):]
-		end := strings.IndexByte(rest, '"')
-		if end <= 0 {
-			t.Fatalf("malformed principal_id input in page:\n%s", body)
-		}
-		return rest[:end]
-	}
-
 	// Case 1: Session removed between page render and click.
 	p1, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	id1, err := svc.Admit(p1)
@@ -2447,7 +2436,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 		t.Fatalf("GET / = %d", page1.Code)
 	}
 	csrf1 := extractCSRF(t, page1.Body.String())
-	pid1 := extractPrincipalID(page1.Body.String())
+	pid1 := id1.ID()
 
 	// Release ends the session before owner clicks "End current access".
 	agentPost(p1, "/gw/v1/release", `{"all":true}`, http.StatusOK)
@@ -2492,7 +2481,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 		t.Fatalf("GET / = %d", page2.Code)
 	}
 	csrf2 := extractCSRF(t, page2.Body.String())
-	pid2 := extractPrincipalID(page2.Body.String())
+	pid2 := id2.ID()
 
 	// Before owner clicks, identity acquires an active grant.
 	req2, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{

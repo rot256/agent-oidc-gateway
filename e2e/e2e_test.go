@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/enroll"
+	"github.com/zksecurity/baxter/internal/enrollproto"
+	"github.com/zksecurity/baxter/internal/testfixture/agekey"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
 )
 
 func envOrSkip(t *testing.T, key string) string {
@@ -71,7 +71,8 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 		}
 		waitForCheck(t, f, bootstrap, enrolled.Token, parsed.SPKIDigest)
 		_, cert := f.enroll(t, bootstrap, enrolled.Token)
-		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusOK, nil)
+		_, csr := enrolled.CSR(t)
+		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{CSR: csr}, http.StatusOK, nil)
 		if strings.Contains(proc.logs.String(), lifecyclePassphrase) {
 			t.Fatal("unlock passphrase appeared in logs")
 		}
@@ -97,7 +98,8 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 		waitForBodyText(t, ctx, "Active Agents", 10*time.Second)
 		issued, cert := f.enroll(t, f.agent(t, nil), enrolled.Token)
 		var renewed enrollproto.RenewResponse
-		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusOK, &renewed)
+		_, csr := enrolled.CSR(t)
+		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{CSR: csr}, http.StatusOK, &renewed)
 		if renewed.PrincipalID != issued.PrincipalID {
 			t.Fatal(fmt.Errorf("renewal returned a different principal"))
 		}

@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
+	"github.com/zksecurity/baxter/internal/testfixture/wsguard"
 )
 
 // TestMain keeps the tests away from the bx state and Git repository of

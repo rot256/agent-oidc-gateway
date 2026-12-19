@@ -29,9 +29,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
 )
 
 type sshKeyPair struct {
@@ -491,8 +491,7 @@ clients:
 	assertNoGrantHints()
 	grantAll()
 	interrupt(func() {
-		revokeForm := loadForm(t, ui1, f.uiOrigin+"/", "/revoke/identity")
-		submitForm(t, ui1, f.uiOrigin, revokeForm, http.StatusOK)
+		revokeIdentity(t, ui1, f.uiOrigin, issued.PrincipalID)
 	})
 	assertNoGrantHints()
 	grantAll()

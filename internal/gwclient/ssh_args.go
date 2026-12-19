@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
 )
 
 // SSHAction describes how bx ssh should handle a parsed command line.

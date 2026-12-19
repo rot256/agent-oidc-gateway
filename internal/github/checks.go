@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	api "github.com/zksecurity/baxter/internal/github/githubapi"
+	"github.com/zksecurity/baxter/internal/strictjson"
 )
 
 const checkContexts = `contexts { nodes { __typename

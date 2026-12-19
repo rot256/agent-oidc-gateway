@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/crypto/nacl/secretbox"
 
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 // The snapshot holds values and their metadata, never grants or enrollment

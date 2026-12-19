@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
+	"github.com/zksecurity/baxter/internal/gitgw"
 )
 
 // GitForeignSSHLauncher describes the caller's effective SSH launcher for

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
 )
 
 // TestIntegrationStoredSecrets runs bx against a SOPS-configured Baxter
@@ -185,15 +185,15 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 		t.Fatal("Stored Secrets page holds the value")
 	}
 
-	// Revoke All ends alpha's grants and keeps the secret; alpha needs a
-	// human's approval to use it again.
-	revokeAll := loadForm(t, ui, f.uiOrigin+"/", "/revoke/client")
-	submitForm(t, ui, f.uiOrigin, revokeAll, http.StatusOK)
+	// Blocking a client retires its enrollments. Use the client and CSRF
+	// fields from the toggle to revoke grants while keeping alpha enrolled.
+	client := loadForm(t, ui, f.uiOrigin+"/", "/clients/block")
+	submitForm(t, ui, f.uiOrigin, uiForm{Action: "/revoke/client", Fields: client.Fields}, http.StatusOK)
 	if got := redeem(alpha, ref); got.code != 4 || !strings.Contains(got.err, "bx add 'token:redeem="+ref+"'") {
-		t.Fatalf("alpha redeem after Revoke All: %+v", got)
+		t.Fatalf("alpha redeem after client revocation: %+v", got)
 	}
 	if !strings.Contains(getPage("/secrets"), ref) {
-		t.Fatal("Revoke All deleted the stored secret")
+		t.Fatal("client revocation deleted the stored secret")
 	}
 	readd := alpha("", nil, "add", "token:redeem="+ref)
 	if readd.code != 10 {

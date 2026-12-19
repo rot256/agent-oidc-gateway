@@ -12,7 +12,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	gwskill "github.com/rot256/agent-oidc-gateway/skill"
+	gwskill "github.com/zksecurity/baxter/skill"
 )
 
 const installedSkillName = "bx-github-ssh-cloud-access"

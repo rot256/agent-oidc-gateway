@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/auditlog"
 )
 
 const (
@@ -32,6 +32,7 @@ type uiLogSinkKey struct{}
 // traffic cannot write to the operator ring.
 var operatorUILogEvents = map[string]struct{}{
 	"agent_named":        {},
+	"agent_deleted":      {},
 	"agent_name_removed": {},
 	"client_revoked":     {},
 	"client_blocked":     {},

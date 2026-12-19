@@ -7,18 +7,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/grants/grantval"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 var (
@@ -210,14 +210,14 @@ type CapabilitiesResult struct {
 	// request for sign:tag.
 	SignTagRefused bool `json:"sign_tag_refused,omitempty"`
 	// SignCommitRequiresIntent is set when sign:commit is reachable only
-	// through an approvers: auto rule and the session has no live approved
+	// through an approvers: decider rule and the session has no live approved
 	// intent covering it.
 	SignCommitRequiresIntent bool `json:"sign_commit_requires_intent,omitempty"`
 	// SignTagRequiresIntent is set when sign:tag is reachable only through
-	// an approvers: auto rule and the session has no live approved intent
+	// an approvers: decider rule and the session has no live approved intent
 	// covering it.
 	SignTagRequiresIntent bool `json:"sign_tag_requires_intent,omitempty"`
-	// HasAutoRules reports whether at least one approvable "auto" access
+	// HasAutoRules reports whether at least one approvable "decider" access
 	// rule applies to the requesting client.
 	HasAutoRules bool `json:"has_auto_rules,omitempty"`
 	// CommitIdentity is the author and committer identity of commits the
@@ -643,6 +643,7 @@ func (r *AuthorizationResult) BindContext(parent context.Context) (context.Conte
 
 // StatusSnapshot is the non-secret read-only view displayed on the owner status page (§10b).
 type StatusSnapshot struct {
+	IdleParents      []SessionView // Tree context only, no live authority.
 	CredentialUsage  map[string]time.Time
 	Reload           ReloadStatus
 	AuditDropped     uint64
@@ -658,6 +659,7 @@ type StatusSnapshot struct {
 
 // SessionView is a non-secret view of one live session.
 type SessionView struct {
+	Parent           string // Parent enrollment name within the client, if any.
 	PendingRequests  int
 	StoredSecrets    int // stored with gw tokenize and not yet deleted
 	ActiveStreams    int
@@ -716,10 +718,9 @@ type GrantView struct {
 	Deadline     time.Time
 	Refreshable  bool
 	AutoApproved bool
-	// AutoIntentID, AutoDecider, AutoModel, and AutoConfidence are populated on
+	// AutoIntentID, AutoModel, and AutoConfidence are populated on
 	// grants issued automatically under an approved intent.
 	AutoIntentID   string        `json:"auto_intent_id,omitempty"`
-	AutoDecider    string        `json:"auto_decider,omitempty"`
 	AutoModel      string        `json:"auto_model,omitempty"`
 	AutoConfidence *float64      `json:"auto_confidence,omitempty"`
 	SourceIP       string        `json:"source_ip,omitempty"`

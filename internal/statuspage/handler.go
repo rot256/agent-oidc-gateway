@@ -21,20 +21,20 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/idp"
-	"github.com/rot256/agent-oidc-gateway/internal/requestid"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/config/cfgval"
+	"github.com/zksecurity/baxter/internal/credservice"
+	"github.com/zksecurity/baxter/internal/gitgw/gitpolicy"
+	"github.com/zksecurity/baxter/internal/github/githubpolicy"
+	"github.com/zksecurity/baxter/internal/hcloudproxy/hetznerpolicy"
+	"github.com/zksecurity/baxter/internal/idp"
+	"github.com/zksecurity/baxter/internal/requestid"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/sshgw/sshpolicy"
+	"github.com/zksecurity/baxter/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -376,7 +376,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handleDeleteStored(w, r, sess)
-	case "/agents/name", "/clients/block", "/clients/unblock", "/revoke/client":
+	case "/agents/delete", "/agents/name", "/clients/block", "/clients/unblock", "/revoke/client":
 		h.handleOperator(w, r, sess)
 	case "/revoke/grant":
 		h.handleRevoke(w, r, sess, "grant")
@@ -1437,6 +1437,7 @@ var uiExcludedLogEvents = map[string]string{
 	"approval_decline_denied":             "pending-request discovery channel (§5.2)",
 	"approval_denied":                     "pending-request discovery channel (§5.2)",
 	"audit_events_dropped":                "audit queue overflow diagnostic surfaced via status banner",
+	"auto_decision_detail":                "debug-level decider request and answers, kept for evaluation data (auto_decision already appears on /log)",
 	"aws_template_policy_size_warning":    "startup policy sizing diagnostic",
 	"cloudflare_api_retry":                "background upstream retry diagnostic",
 	"cloudflare_orphan_delete_failed":     "background orphan sweep diagnostic",

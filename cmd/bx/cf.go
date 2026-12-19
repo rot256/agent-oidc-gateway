@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/zksecurity/baxter/internal/gwclient"
 )
 
 // runCF runs the native cf CLI with Baxter's forwarding URL as its API
@@ -44,5 +44,5 @@ func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, std
 	if err := ctx.Err(); err != nil {
 		return launchFailure(stderr, "bx cf", err)
 	}
-	return runNativeWithRelay(path, "cf", args, env, stderr, &relay)
+	return runNativeWithRelay(path, "cf", args, env, stderr, &relay, gwclient.MaintainExisting(ctx, opts))
 }

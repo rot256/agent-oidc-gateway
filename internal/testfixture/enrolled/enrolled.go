@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/namestore"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/zksecurity/baxter/internal/agentpki"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/enroll"
+	"github.com/zksecurity/baxter/internal/enrollproto"
+	"github.com/zksecurity/baxter/internal/namestore"
+	"github.com/zksecurity/baxter/internal/secret"
 )
 
 const Client = "test-agent"
@@ -52,6 +52,8 @@ func Namespace(t testing.TB, now time.Time) *config.AgentIdentityConfig {
 func Config(t testing.TB, cfg *config.Config, now time.Time) *config.Config {
 	t.Helper()
 	cfg.AgentIdentity = Namespace(t, now)
+	// Grant lifetime tests advance the clock by several days without running bx.
+	cfg.AgentIdentity.CertLifetime = config.Duration(7 * 24 * time.Hour)
 	cfg.Clients = map[string]config.ClientConfig{
 		Client: {TokenHash: config.HashClientToken(Token), MaxSessions: 10000},
 	}
@@ -64,6 +66,9 @@ func YAML(cfg *config.AgentIdentityConfig) string {
 	}
 	yaml := fmt.Sprintf("\nagent-identity:\n  name-state-dir: %q\n  namespace-id: %q\n  # baxter-bootstrap\n  ca-cert: |\n%s\n  ca-key: |\n%s\n",
 		cfg.NameStateDir, cfg.NamespaceID, indent(cfg.CACert), indent(cfg.CAKey))
+	if cfg.CertLifetime != 0 {
+		yaml += fmt.Sprintf("  cert-lifetime: %s\n", cfg.CertLifetime.Std())
+	}
 	if cfg.MaxIdentityAge != 0 {
 		yaml += fmt.Sprintf("  max-identity-age: %s\n", cfg.MaxIdentityAge.Std())
 	}

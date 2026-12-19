@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -65,5 +66,31 @@ func TestEscapeBoundsJSONLength(t *testing.T) {
 	b := strings.Repeat("x", 100) + "2"
 	if EscapeHashed(a, 64) == EscapeHashed(b, 64) {
 		t.Fatal("EscapeHashed collided for distinct long inputs")
+	}
+}
+
+func TestJSONEscapesUnprintableRunesAndStaysParseable(t *testing.T) {
+	in := map[string]string{
+		"plain": `feat/hmac "x" \ é`,
+		"odd":   "a\u202eb\u2028c\u0085d\U000e0041e\nf",
+	}
+	raw, err := JSON(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range string(raw) {
+		if r >= utf8.RuneSelf && !unicode.IsPrint(r) {
+			t.Fatalf("unprintable rune %U left in %s", r, raw)
+		}
+		if r < 0x20 {
+			t.Fatalf("control byte %#x left in %s", r, raw)
+		}
+	}
+	var out map[string]string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("not parseable: %v: %s", err, raw)
+	}
+	if out["plain"] != in["plain"] || out["odd"] != in["odd"] {
+		t.Fatalf("round trip changed the value: %q", out)
 	}
 }

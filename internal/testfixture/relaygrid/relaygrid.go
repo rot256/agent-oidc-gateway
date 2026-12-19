@@ -48,7 +48,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
+	"github.com/zksecurity/baxter/internal/testfixture/sshtest"
 )
 
 // Event is one thing the scripted upstream sends.
@@ -133,7 +133,8 @@ type Case struct {
 	// Prefix is stdout the upstream sends before the events: a push's
 	// advertisement flush, so the relay takes its push paths.
 	Prefix []byte
-	// StderrPrefix is sent before the script waits for stdin.
+	// StderrPrefix precedes Prefix so a push refusal triggered by the
+	// advertisement cannot close the upstream before the banner is sent.
 	StderrPrefix []byte
 	// Input, when non-nil, is the exact stdin the server must receive
 	// before sending the rest of its output.
@@ -465,11 +466,11 @@ func Play(c Case, srv *sshtest.MemPipe, cfg *ssh.ServerConfig, obs *Observed) {
 	channel = ch
 	mu.Unlock()
 
-	if len(c.Prefix) > 0 {
-		_, _ = ch.Write(c.Prefix)
-	}
 	if len(c.StderrPrefix) > 0 {
 		_, _ = ch.Stderr().Write(c.StderrPrefix)
+	}
+	if len(c.Prefix) > 0 {
+		_, _ = ch.Write(c.Prefix)
 	}
 	if c.IgnoreStdin {
 		// Let the agent fill the receive window before the command exits.

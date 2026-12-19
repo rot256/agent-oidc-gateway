@@ -12,7 +12,7 @@
 // by name; the forward proxy runtime lives in package tokenproxy.
 package secretpolicy
 
-import "github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+import "github.com/zksecurity/baxter/internal/grants/grantval"
 
 // PermTokenUse is the permission for using a registered tokenized secret
 // through the forward proxy.

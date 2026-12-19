@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
+	"github.com/zksecurity/baxter/internal/cloudflare"
+	cffake "github.com/zksecurity/baxter/internal/testfixture/cloudflare"
 )
 
 func TestPermissionGroupsPagination(t *testing.T) {

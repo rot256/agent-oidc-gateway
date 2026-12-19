@@ -19,16 +19,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
+	"github.com/zksecurity/baxter/internal/auditlog"
+	"github.com/zksecurity/baxter/internal/aws"
+	"github.com/zksecurity/baxter/internal/config"
+	"github.com/zksecurity/baxter/internal/enroll"
+	"github.com/zksecurity/baxter/internal/enrollproto"
+	"github.com/zksecurity/baxter/internal/errcode"
+	"github.com/zksecurity/baxter/internal/grants"
+	"github.com/zksecurity/baxter/internal/secret"
+	"github.com/zksecurity/baxter/internal/testfixture/enrolled"
+	stsfake "github.com/zksecurity/baxter/internal/testfixture/sts"
 )
 
 const (
@@ -611,7 +611,7 @@ func TestAgentAWSVendLeafAndEnrollmentCacheBound(t *testing.T) {
 	older := f.peer.TLS.PeerCertificates[0]
 	f.elapsed.Store(int64(48*time.Hour - 4*time.Minute))
 	renew := controlResult[enrollproto.RenewResponse](t,
-		control(f.m, t.Context(), f.peer, http.MethodPost, enroll.RouteRenew, `{}`), http.StatusOK)
+		control(f.m, t.Context(), f.peer, http.MethodPost, enroll.RouteRenew, rotationBody(t)), http.StatusOK)
 	leaf := enrolled.Certificate(t, renew.Certificate)
 	if !renew.Renewed || !leaf.NotAfter.After(older.NotAfter) {
 		t.Fatal("renewal did not produce a later deadline")
@@ -622,10 +622,14 @@ func TestAgentAWSVendLeafAndEnrollmentCacheBound(t *testing.T) {
 	tls.VerifiedChains = append(tls.VerifiedChains[:0:0], append([]*x509.Certificate{leaf}, f.peer.TLS.VerifiedChains[0][1:]...))
 	peer.TLS = &tls
 
-	long := controlResult[aws.Credentials](t, f.vend(peer, awsFixed, ""), http.StatusOK)
-	longExpiry := f.assertChain(t, 1, held.GrantID, leaf.NotAfter)
 	short := controlResult[aws.Credentials](t, f.vend(f.peer, awsFixed, ""), http.StatusOK)
-	shortExpiry := f.assertChain(t, 2, held.GrantID, older.NotAfter)
+	shortExpiry := f.assertChain(t, 1, held.GrantID, older.NotAfter)
+	// Activate while the original grant is live. A narrower cached credential
+	// remains safe to reuse until it expires.
+	admitTestPeer(t, f.m, peer)
+	f.elapsed.Add(int64(4 * time.Minute))
+	long := controlResult[aws.Credentials](t, f.vend(peer, awsFixed, ""), http.StatusOK)
+	longExpiry := f.assertChain(t, 2, held.GrantID, leaf.NotAfter)
 	if short.AccessKeyID == long.AccessKeyID || !short.Expiration.Equal(shortExpiry) ||
 		!long.Expiration.Equal(longExpiry) || !long.Expiration.After(short.Expiration) {
 		t.Fatal("older leaf reused credentials with a wider policy deadline")
@@ -635,7 +639,7 @@ func TestAgentAWSVendLeafAndEnrollmentCacheBound(t *testing.T) {
 	next := *f.m.Config()
 	identity := *next.AgentIdentity
 	next.AgentIdentity = &identity
-	identity.MaxIdentityAge = config.Duration(48*time.Hour - 3*time.Minute)
+	identity.MaxIdentityAge = config.Duration(48*time.Hour + time.Minute)
 	if err := f.m.applyConfig(f.m.core, &next, nil); err != nil {
 		t.Fatal(err)
 	}
