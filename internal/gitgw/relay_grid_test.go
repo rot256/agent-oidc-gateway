@@ -337,7 +337,9 @@ func runGitGridCase(t *testing.T, mode gridMode, c relaygrid.Case, fault gridFau
 				refusalWriter = &failGridWrite{Writer: out, match: "ng refs/heads/main ", partial: true}
 				out = refusalWriter
 			case "upstream-stderr":
-				refusalWriter = &failGridWrite{Writer: errOut, match: "receive-pack banner"}
+				// The banner precedes the advertisement. Hold the write error
+				// until the handler has read the push and decided to refuse it.
+				refusalWriter = &failGridWrite{Writer: errOut, match: "receive-pack banner", release: release}
 				errOut = refusalWriter
 			case "fallback-stderr":
 				caps = ""
@@ -367,7 +369,7 @@ func runGitGridCase(t *testing.T, mode gridMode, c relaygrid.Case, fault gridFau
 			synctest.Wait()
 			close(startEvents)
 		}
-		if c.Sink == relaygrid.Slow || fault.delivery {
+		if c.Sink == relaygrid.Slow || fault.delivery || fault.refusal == "upstream-stderr" {
 			synctest.Wait()
 			if fault.delivery {
 				entry := gitGridAudit(logBuf.String(), "git_op")
